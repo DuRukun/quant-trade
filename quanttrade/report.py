@@ -47,7 +47,9 @@ def render_run(result, output):
     c, v = result["configuration"], result["validation"]
     portfolios = result["portfolios"]
     summary = [{"portfolio": p["name"], **{k: p["metrics"][k] for k in ("total_return", "cagr", "volatility", "maximum_drawdown", "sharpe", "sortino", "trade_count", "exposure_episodes", "average_exposure", "final_nav_usd")}} for p in portfolios]
-    body = f'<p>{html.escape(result["description"])}</p><p>Requested interval: {c["start"]} through {c["end"]}; {v["duration_years"]:.2f} years. First/last sessions: {v["first_session"]} / {v["last_session"]}. Research target: 20 years.</p>'
+    diagnostic = result.get("run_mode") == "diagnostic"
+    body = '<div class="warning"><strong>DIAGNOSTIC ONLY</strong><p>Existing local snapshots were processed for software testing. Source-use permissions may remain unresolved. This does not grant data rights or establish an accepted historical research result.</p></div>' if diagnostic else ''
+    body += f'<p>{html.escape(result["description"])}</p><p>Requested interval: {c["start"]} through {c["end"]}; {v["duration_years"]:.2f} years. First/last sessions: {v["first_session"]} / {v["last_session"]}. Research target: 20 years.</p>'
     body += '<div class="warning"><strong>Research assumptions and limitations</strong><ul>' + "".join(f"<li>{html.escape(w)}</li>" for w in v["warnings"]) + '</ul><p>Final positions are marked to market; no terminal liquidation. No external cash flows. Benchmarks use the same interval, capital, costs, cash interest and distribution model.</p></div>'
     body += '<h2>Performance (ratios are fractions)</h2>' + table(summary)
     body += chart([(p["name"], p["equity"]) for p in portfolios], "Equity including idle cash and receivables (USD)", "nav_usd")
@@ -60,4 +62,4 @@ def render_run(result, output):
         body += f'<p>Trade records: <a href="{p["name"]}-fills.csv">CSV</a>; daily ledger: <a href="{p["name"]}-equity.csv">CSV</a>. Full decision state, distributions and unfilled intents are in <a href="results.json">results.json</a>.</p>'
     body += '<h2>Validation and reproducibility</h2><pre>' + html.escape(json.dumps({"validation": v, "provenance": result["provenance"]}, indent=2)) + '</pre>'
     body += '<h2>Effective configuration</h2><pre>' + html.escape(json.dumps(c, indent=2)) + '</pre>'
-    Path(output).write_text(document("Daily volatility research", body), encoding="utf-8")
+    Path(output).write_text(document("DIAGNOSTIC ONLY - daily backtest" if diagnostic else "Daily volatility research", body), encoding="utf-8")

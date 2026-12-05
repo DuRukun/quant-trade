@@ -40,7 +40,7 @@ def main(argv=None):
     p.add_argument("--project-dir", type=Path, default=Path.cwd())
     p.add_argument("--outputs-dir", type=Path)
     p.add_argument("--workspace-dir", type=Path)
-    for name in ("validate", "backtest", "sweep", "optimize", "evaluate", "walk-forward", "robustness"):
+    for name in ("validate", "backtest", "diagnostic", "sweep", "optimize", "evaluate", "walk-forward", "robustness"):
         p = commands.add_parser(name)
         p.add_argument("--config", default="examples/daily.json")
         p.add_argument("--output", type=Path, required=True)
@@ -101,9 +101,10 @@ def main(argv=None):
                 raise ValueError("validation output already exists")
             write_json(args.output, result)
             print(f"Passed defined validation checks. Report: {args.output}")
-        elif args.command == "backtest":
-            result = run(load(args.config), args.data_dir, args.output)
-            print(f"Completed daily research; report: {args.output / 'report.html'}; result hash: {result['provenance']['result_sha256']}")
+        elif args.command in ("backtest", "diagnostic"):
+            mode = "diagnostic" if args.command == "diagnostic" else "research"
+            result = run(load(args.config), args.data_dir, args.output, run_mode=mode)
+            print(f"Completed {'DIAGNOSTIC ONLY (not accepted research)' if mode == 'diagnostic' else 'daily research'}; report: {args.output / 'report.html'}; result hash: {result['provenance']['result_sha256']}")
         elif args.command == "compare":
             compare([load(path) for path in args.configs], args.data_dir, args.output)
             print(f"Comparison: {args.output / 'report.html'}")
@@ -136,7 +137,7 @@ def main(argv=None):
                 _, actual = load_snapshot(args.data_dir, symbol, expected["raw_sha256"])
                 if actual != expected:
                     raise ValueError(f"recorded data manifest differs for {symbol}")
-            result = run(original["configuration"], args.data_dir, args.output)
+            result = run(original["configuration"], args.data_dir, args.output, run_mode=original.get("run_mode", "research"))
             if result["provenance"]["result_sha256"] != original["provenance"]["result_sha256"]:
                 raise ValueError("deterministic replay differs; investigate outputs")
             print("Replay matched the recorded result hash.")

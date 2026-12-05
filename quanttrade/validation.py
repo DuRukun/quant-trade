@@ -12,8 +12,11 @@ class Refusal(ValueError):
         super().__init__("; ".join(report["errors"]))
 
 
-def prepare(c, root):
+def prepare(c, root, *, permission_policy="require"):
+    if permission_policy not in ("require", "diagnostic"):
+        raise ValueError("permission_policy must be require or diagnostic")
     errors, warnings, metadata, data, authorizations = [], [], {}, {}, {}
+    permission_issues = []
     days = sessions(c["start"], c["end"])
     if len(days) < 2:
         raise Refusal({"passed": False, "errors": ["fewer than two trading sessions"], "warnings": []})
@@ -32,7 +35,12 @@ def prepare(c, root):
             try:
                 authorizations[symbol] = research_authorization(root, meta)
             except ValueError as exc:
-                errors.append(f"{symbol}: {exc}")
+                issue = f"{symbol}: {exc}"
+                permission_issues.append(issue)
+                if permission_policy == "require":
+                    errors.append(issue)
+                else:
+                    warnings.append(issue)
             required = prior + days if symbol in signals else days
             wanted = set(required)
             selected = [r for r in rows if required[0] <= r["date"] <= required[-1]]
@@ -82,7 +90,12 @@ def prepare(c, root):
                  "Signals assumed available by 23:59:59 America/New_York on observation date; actual historical publication delays unverified.",
                  "Dividend/capital-gain ex-date entitlements remain unspendable receivables; payment dates not provided.",
                  "Constant modeled costs, gross distributions, no taxes; daily bars do not establish historical spreads."]
+    if permission_policy == "diagnostic":
+        warnings.insert(0, "DIAGNOSTIC ONLY: existing local snapshots are processed to test the software. This does not grant data rights or establish an accepted historical research result. No data is downloaded.")
     report = {"passed": not errors, "errors": errors, "warnings": warnings, "duration_years": years,
+              "run_mode": "diagnostic" if permission_policy == "diagnostic" else "research",
+              "acceptance": "refused" if errors else "diagnostic_only" if permission_policy == "diagnostic" else "passed_defined_checks",
+              "source_use": {"documented": not permission_issues, "issues": permission_issues},
               "requested_start": c["start"], "requested_end": c["end"], "first_session": days[0], "last_session": days[-1],
               "sessions": len(days), "warmup_sessions": len(prior), "authorizations": authorizations,
               "coverage": {s: {k: m[k] for k in ("first_date", "last_date", "rows", "raw_sha256")} for s, m in metadata.items()}}

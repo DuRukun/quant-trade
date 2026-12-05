@@ -29,6 +29,7 @@ function message(text, kind="error") {
 
 function view(name) {
   if (!["workspace","data","results"].includes(name)) name="workspace";
+  if(state.job && state.job.status!=="running") $("#job-panel").classList.add("hidden");
   $$(".view").forEach(el=>el.classList.toggle("hidden",el.id!==`view-${name}`));
   $$(".nav-button").forEach(el=>{el.classList.toggle("active",el.dataset.view===name); if(el.dataset.view===name) el.setAttribute("aria-current","page"); else el.removeAttribute("aria-current");});
   $("#breadcrumb").textContent={workspace:"Workspace / Strategy",data:"Workspace / Data library",results:"Workspace / Results"}[name];
@@ -39,7 +40,7 @@ function buttons() {
   const busy=state.job?.status==="running";
   $("#run-study").disabled=busy || !state.valid || state.jsonDirty;
   $("#save-config").disabled=!state.valid || state.jsonDirty;
-  $("#run-study").innerHTML=busy ? "Study in progress…" : "Run study <span aria-hidden='true'>→</span>";
+  $("#run-study").innerHTML=busy ? "Study in progress…" : $("#action").value==="diagnostic" ? "Run diagnostic <span aria-hidden='true'>→</span>" : "Run study <span aria-hidden='true'>→</span>";
   $("#config-state").textContent=state.jsonDirty ? "Unapplied JSON edits" : state.dirty ? "Unsaved edits" : state.configuration?.illustrative ? "Illustrative settings" : "Research configuration";
   $("#json-state").textContent=state.jsonDirty ? "Apply or discard before running" : "In sync with the form";
 }
@@ -116,13 +117,15 @@ function dataCards() {
   readiness();
 }
 
-const actionHelp={backtest:"Daily strategy plus the configured buy-and-hold benchmarks on the same interval.",validate:"Checks data, source evidence and coverage without generating performance.",compare:"Compare your current strategy with the other supported strategy using the same basket and assumptions.",sweep:"Explore the declared parameter grid; results are exploratory and do not select a winner.",evaluate:"Evaluate a single preselected configuration on the chronological holdout.",optimize:"Choose parameters using training data only, then freeze them for the holdout.","walk-forward":"Select on training windows, evaluate subsequent nonoverlapping test windows. Fresh account per fold.",robustness:"Inspect costs, nearby parameters, execution timing and historical subperiods without selecting a winner."};
+const actionHelp={backtest:"Daily strategy plus the configured buy-and-hold benchmarks on the same interval. Requires documented source-use evidence.",diagnostic:"Software diagnostic using existing local snapshots only. Missing source-use evidence remains a warning, not a permission grant. All data-integrity checks still apply; output is marked DIAGNOSTIC ONLY and is not accepted research.",validate:"Checks data, source evidence and coverage without generating performance.",compare:"Compare your current strategy with the other supported strategy using the same basket and assumptions.",sweep:"Explore the declared parameter grid; results are exploratory and do not select a winner.",evaluate:"Evaluate a single preselected configuration on the chronological holdout.",optimize:"Choose parameters using training data only, then freeze them for the holdout.","walk-forward":"Select on training windows, evaluate subsequent nonoverlapping test windows. Fresh account per fold.",robustness:"Inspect costs, nearby parameters, execution timing and historical subperiods without selecting a winner."};
 function actionChanged() {
   const action=$("#action").value;
   $("#action-help").textContent=actionHelp[action];
   const preset={sweep:"sweep",optimize:"holdout",evaluate:"evaluate","walk-forward":"walk-forward",robustness:"robustness"}[action];
   $("#spec-details").classList.toggle("hidden",!preset);
   $("#experiment-json").value=preset ? JSON.stringify(state.specs[preset] || {},null,2) : "";
+  $("#diagnostic-note").classList.toggle("hidden",action!=="diagnostic");
+  buttons();
 }
 
 async function save() {
@@ -153,7 +156,7 @@ function showJob(job) {
   $("#dismiss-job").classList.toggle("hidden",job.status==="running");
   const errors=job.validation?.errors || (job.error?[job.error]:[]);
   const panel=$("#job-message");panel.replaceChildren();
-  const text=document.createElement("p");text.textContent=job.status==="running" ? "Processing the frozen configuration. The app will show the result when it is ready." : job.status==="completed" ? "Study completed. Open its results to inspect the evidence and assumptions." : "The requested study did not produce accepted performance. Review the details below.";panel.append(text);
+  const text=document.createElement("p");text.textContent=job.status==="running" ? "Processing the frozen configuration. The app will show the result when it is ready." : job.status==="completed" ? job.action==="diagnostic" ? "Diagnostic completed using local snapshots. The output is not accepted research; review source-use warnings." : "Study completed. Open its results to inspect the evidence and assumptions." : "The requested study did not produce accepted performance. Review the details below.";panel.append(text);
   if(errors.length){const list=document.createElement("ul");errors.forEach(error=>{const item=document.createElement("li");item.textContent=error;list.append(item);});panel.append(list);}
   if(job.result_id && ["completed","refused"].includes(job.status)){const button=document.createElement("button");button.className="button secondary";button.textContent="View result";button.onclick=()=>{view("results");openResult(job.result_id);};panel.append(button);}
   $("#job-log-details").classList.toggle("hidden",!job.log?.length);$("#job-log").textContent=(job.log || []).join("\n");
@@ -200,7 +203,7 @@ function warningBlock(validation) {
 function renderResult() {
   const r=state.result, c=r.content;
   let html=`<div class="result-heading"><div><h2>${escape(c.portfolios?"Daily backtest":c.kind || "Data validation")}</h2><p>${escape(r.name)}</p></div>${r.files.includes("report.html")?`<a class="button secondary" href="${artifact("report.html")}" target="_blank" rel="noopener">Open full report ↗</a>`:""}</div>`;
-  if(r.diagnostic) html+='<div class="notice result-panel-notice"><strong>Development diagnostic · data permissions not cleared</strong><p>This earlier artifact demonstrates the software path. It is not accepted historical research evidence.</p></div>';
+  if(r.diagnostic) html+='<div class="notice result-panel-notice"><strong>DIAGNOSTIC ONLY · source-use review may remain unresolved</strong><p>This output tests the software using local snapshots. It does not grant data rights and is not an accepted historical research result.</p></div>';
   if(c.portfolios) html+=dailyResult(c);
   else if(c.rows) html+=researchResult(c);
   else if(c.action) html+=`<div class="notice error result-panel-notice"><strong>${escape(c.status)}</strong><p>${escape(c.error || "Review the local job log.")}</p></div><pre class="card result-detail">${escape((c.log || []).join("\n"))}</pre>`;

@@ -14,14 +14,15 @@ def check(document, provider, local_only=False):
     return document
 
 
-def authorize(root, provider):
+def authorize(root, provider, local_only=False):
     filename = {"Cboe": "cboe.json", "Yahoo Finance": "yahoo.json"}.get(provider)
     if filename is None:
         raise ValueError(f"unsupported automatic provider: {provider}")
     path = Path(root) / "authorizations" / filename
     if not path.exists():
-        raise ValueError(f"{provider}: permission for automated download and normalized local research storage is not established. See docs/SOURCES.md; record actual permission in {path}, or import data you are authorized to use")
-    return check(json.loads(path.read_text(encoding="utf-8")), provider)
+        scope = "local research storage/use" if local_only else "automated download and normalized local research storage"
+        raise ValueError(f"{provider}: permission for {scope} is not documented. See docs/SOURCES.md; retain actual permission evidence in {path}, or import data you are authorized to use")
+    return check(json.loads(path.read_text(encoding="utf-8")), provider, local_only=local_only)
 
 
 def research_authorization(root, metadata):
@@ -30,4 +31,4 @@ def research_authorization(root, metadata):
     provider = metadata.get("provider", "")
     if provider.startswith("Yahoo"):
         provider = "Yahoo Finance"
-    return authorize(root, provider)
+    return authorize(root, provider, local_only=True)

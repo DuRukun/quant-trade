@@ -13,7 +13,7 @@ import threading
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from playwright.sync_api import sync_playwright, expect
 from quanttrade.webserver import create_server
-from test_workflows import install_fixture
+from test_workflows import install_fixture, remove_fixture_authorizations
 
 
 def main():
@@ -87,6 +87,18 @@ def main():
                         expect(page.locator("#job-status")).to_have_text("Refused", timeout=30000)
                         expect(page.locator("#result-panel")).to_contain_text("missing VXN snapshot")
                         expect(page.locator("#result-panel .metric-card")).to_have_count(0)
+                        page.locator('.nav-button[data-view="workspace"]').click()
+                        page.select_option("#signal", "VIX")
+                        remove_fixture_authorizations(root / "data")
+                        page.select_option("#action", "diagnostic")
+                        expect(page.locator("#job-panel")).to_be_hidden()
+                        expect(page.locator("#diagnostic-note")).to_be_visible()
+                        expect(page.locator("#run-study")).to_be_enabled()
+                        page.click("#run-study")
+                        expect(page.locator("#job-status")).to_have_text("Completed", timeout=30000)
+                        expect(page.locator("#result-panel")).to_contain_text("DIAGNOSTIC ONLY")
+                        expect(page.locator("#result-panel #chart svg")).to_be_visible()
+                        assert not (root / "data/authorizations").exists()
                         page.locator('.nav-button[data-view="workspace"]').click()
                         page.fill("#config-json", "{")
                         page.click("#apply-json")

@@ -20,7 +20,7 @@ from .validation import prepare, Refusal
 from .workflow import run
 
 WEB = Path(__file__).parent / "web"
-ACTIONS = {"validate", "backtest", "compare", "sweep", "optimize", "evaluate", "walk-forward", "robustness"}
+ACTIONS = {"validate", "backtest", "diagnostic", "compare", "sweep", "optimize", "evaluate", "walk-forward", "robustness"}
 
 
 def now():
@@ -108,7 +108,9 @@ class Studio:
         return folder
 
     def diagnostic(self, folder, content=None):
-        if (folder / "DATA-PERMISSION-NOT-CLEARED.txt").exists():
+        if (folder / "DATA-PERMISSION-NOT-CLEARED.txt").exists() or (folder / "DIAGNOSTIC-ONLY.txt").exists():
+            return True
+        if content and content.get("run_mode") == "diagnostic":
             return True
         if content and "portfolios" in content:
             return not content.get("validation", {}).get("authorizations")
@@ -216,8 +218,8 @@ class Studio:
                 validation = prepare(config, self.data)["validation"]
                 write_json(folder / "validation.json", validation)
                 changes.update(validation=validation)
-            elif action == "backtest":
-                run(config, self.data, folder)
+            elif action in {"backtest", "diagnostic"}:
+                run(config, self.data, folder, run_mode="diagnostic" if action == "diagnostic" else "research")
             elif action == "compare":
                 other = deepcopy(config)
                 other["strategy"] = "buy_hold" if config["strategy"] == "volatility" else "volatility"
@@ -323,7 +325,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("artifact is not available")
                 content = file.read_bytes()
                 if file.suffix == ".html" and self.studio.diagnostic(folder):
-                    content = b'<aside style="padding:24px;background:#fff0c2;color:#402d00;font:18px sans-serif">Development diagnostic. Data permissions were not cleared; this is not an accepted historical research result.</aside>' + content
+                    content = b'<aside style="padding:24px;background:#fff0c2;color:#402d00;font:18px sans-serif">DIAGNOSTIC ONLY. Source-use permissions may remain unresolved; this is not an accepted historical research result.</aside>' + content
                 self.send(200, content, (mimetypes.guess_type(file.name)[0] or "application/octet-stream") + "; charset=utf-8",
                           download=file.name if file.suffix != ".html" else None)
             else:

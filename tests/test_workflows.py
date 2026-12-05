@@ -16,6 +16,7 @@ from quanttrade.research import chronological, robustness, sweep, compare
 from quanttrade.validation import prepare, Refusal
 from quanttrade.workflow import run
 from quanttrade.__main__ import main
+from quanttrade.permissions import authorize, research_authorization
 
 
 def install_fixture(root, future_multiplier=1):
@@ -45,7 +46,62 @@ def install_fixture(root, future_multiplier=1):
     return c
 
 
+def remove_fixture_authorizations(root):
+    """Simulate missing evidence on synthetic snapshots without changing bars."""
+    for path in (root / "manifests").rglob("*.json"):
+        item = json.loads(path.read_text(encoding="utf-8"))
+        item.pop("authorization", None)
+        path.write_text(json.dumps(item), encoding="utf-8")
+
+
 class OfflineWorkflowTests(unittest.TestCase):
+    def test_local_use_evidence_does_not_authorize_downloads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            file = root / "authorizations/yahoo.json"
+            file.parent.mkdir()
+            evidence = {"provider": "Yahoo Finance", "scope": "local_research_storage",
+                        "basis": "Synthetic permission document for unit testing scope isolation only.", "evidence": "urn:software-test:local-only"}
+            file.write_text(json.dumps(evidence))
+            self.assertEqual(research_authorization(root, {"provider": "Yahoo Finance via yfinance"}), evidence)
+            with self.assertRaises(ValueError):
+                authorize(root, "Yahoo Finance")
+
+    def test_diagnostic_marks_unresolved_permissions_without_downloading(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = install_fixture(root / "data")
+            remove_fixture_authorizations(root / "data")
+            with self.assertRaises(Refusal):
+                prepare(config, root / "data")
+            with patch("quanttrade.data.urlopen", side_effect=AssertionError("network download is forbidden")):
+                result = run(config, root / "data", root / "diagnostic", run_mode="diagnostic")
+                replay = run(result["configuration"], root / "data", root / "replay", run_mode="diagnostic")
+            self.assertEqual(result["run_mode"], "diagnostic")
+            self.assertEqual(result["validation"]["acceptance"], "diagnostic_only")
+            self.assertFalse(result["validation"]["source_use"]["documented"])
+            self.assertEqual(len(result["validation"]["source_use"]["issues"]), 3)
+            self.assertEqual(result["validation"]["authorizations"], {})
+            self.assertEqual(result["provenance"]["result_sha256"], replay["provenance"]["result_sha256"])
+            self.assertTrue((root / "diagnostic/DIAGNOSTIC-ONLY.txt").exists())
+            self.assertIn("DIAGNOSTIC ONLY", (root / "diagnostic/report.html").read_text(encoding="utf-8"))
+            self.assertFalse((root / "data/authorizations").exists())
+            self.assertEqual(main(["--data-dir", str(root / "data"), "replay", "--run", str(root / "diagnostic"), "--output", str(root / "cli-replay")]), 0)
+
+    def test_diagnostic_still_refuses_missing_bars_and_corruption(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = install_fixture(root / "data")
+            remove_fixture_authorizations(root / "data")
+            config["end"] = "2020-03-02"
+            with self.assertRaisesRegex(Refusal, "missing 1 required"):
+                run(config, root / "data", root / "missing", run_mode="diagnostic")
+            config["end"] = "2020-02-28"
+            manifest = json.loads((root / "data/manifests/SPY-latest.json").read_text())
+            (root / "data/normalized/SPY" / (manifest["raw_sha256"] + ".json")).write_text("[]")
+            with self.assertRaisesRegex(Refusal, "checksum"):
+                run(config, root / "data", root / "corrupt", run_mode="diagnostic")
+
     def test_complete_run_replay_and_required_benchmarks(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

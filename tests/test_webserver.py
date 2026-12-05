@@ -11,7 +11,7 @@ from unittest.mock import patch
 from quanttrade.config import DEFAULT
 from quanttrade.config import describe
 from quanttrade.webserver import create_server, identifier
-from test_workflows import install_fixture
+from test_workflows import install_fixture, remove_fixture_authorizations
 from quanttrade.__main__ import main
 
 
@@ -115,6 +115,22 @@ class WebServerTests(unittest.TestCase):
         self.assertFalse(result["content"]["passed"])
         self.assertNotIn("portfolios", result["content"])
         self.assertTrue(result["content"]["errors"])
+
+    def test_explicit_diagnostic_job_keeps_normal_research_refusal(self):
+        config = install_fixture(self.root / "data")
+        remove_fixture_authorizations(self.root / "data")
+        normal = self.job("backtest", config)
+        self.assertEqual(normal["status"], "refused")
+        diagnostic = self.job("diagnostic", config)
+        self.assertEqual(diagnostic["status"], "completed", diagnostic)
+        result = self.request("/api/result?id=" + diagnostic["result_id"])[1]
+        self.assertTrue(result["diagnostic"])
+        self.assertEqual(result["content"]["run_mode"], "diagnostic")
+        self.assertFalse(result["content"]["validation"]["source_use"]["documented"])
+        self.assertTrue(self.request("/api/history")[1][0]["diagnostic"])
+        status, report, _ = self.request("/api/artifact?id=" + diagnostic["result_id"] + "&file=report.html")
+        self.assertEqual(status, 200)
+        self.assertIn(b"DIAGNOSTIC ONLY", report)
 
     def test_single_job_at_a_time_and_persistent_failure(self):
         entered, release, finished = threading.Event(), threading.Event(), threading.Event()

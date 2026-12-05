@@ -35,6 +35,12 @@ Do not create a declaration as a substitute for permission. If a source's licens
 
 For Cboe, `provider` must be `Cboe`. There is intentionally no prefilled authorization. A user-supplied declaration is recorded evidence, not independently authenticated legal permission. It must cover the actual use; a paid plan is not proposed as a solution to these free-only requirements. Downloads use the ordinary official endpoint/client behavior after this check; authorization never changes a provider's rate limits or access controls.
 
+For **offline research only**, these provider files may instead use `"scope": "local_research_storage"` when actual permission covers local use. The offline check accepts that narrower evidence; it does not authorize an automated download. Network adapters continue to require the broader scope. Missing or malformed evidence is still a normal-research refusal.
+
+## Explicit local software diagnostics
+
+The UI's **Diagnostic backtest · local snapshots only** workflow and the CLI `diagnostic` command are separate from normal research. They process already-stored snapshots for software testing without contacting a provider or creating an authorization file. Unresolved source-use evidence is retained in `validation.json` under `source_use.issues` and in report warnings. The result records `run_mode=diagnostic`, `acceptance=diagnostic_only`, a persistent `DIAGNOSTIC-ONLY.txt` marker, and prominent UI/HTML labels. Replay preserves this mode. Diagnostic mode does not grant or authenticate a license, establish accepted historical evidence, or weaken any data-integrity refusal. It is not available for parameter optimization or other research-selection workflows.
+
 ## Importing data from another permitted source
 
 The same CSV import works for SPY, QQQ, VIX and VXN. Accompany it with a JSON metadata file:

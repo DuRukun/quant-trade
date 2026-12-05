@@ -1,6 +1,14 @@
 {
   "accepted_real_data_end_to_end": false,
   "date": "2026-12-05",
+  "diagnostic_mode": {
+    "accepted_research": false,
+    "authorization_files": "never fabricated",
+    "data_integrity_refusals": "retained",
+    "network_download_permission": "not granted",
+    "source_warnings": "retained",
+    "status": "explicit local-only software diagnostic"
+  },
   "installation": {
     "editable_install_and_console_entrypoint": "passed",
     "pinned_virtual_environment": "passed",
@@ -10,8 +18,8 @@
   "tested_runtime": "Windows / Python 3.12.7",
   "unit_and_integration_tests": {
     "command": "python -m unittest discover -s tests -v",
-    "count": 39,
-    "result": "passed; 39 tests including HTTP integration"
+    "count": 43,
+    "result": "passed; 43 tests including source-scope isolation and explicit diagnostic mode"
   },
   "verified_behaviors": [
     "next-session execution and future-data isolation",
@@ -28,8 +36,8 @@
     "browser_qa": "passed in headless Microsoft Edge at desktop and 390px mobile width",
     "javascript_errors": 0,
     "source_and_ui_push": "see Git history; local data/results/workspace are excluded",
-    "tests": 39,
-    "version": "0.3.0",
+    "tests": 43,
+    "version": "0.3.1",
     "wheel_assets": "verified"
   }
 }

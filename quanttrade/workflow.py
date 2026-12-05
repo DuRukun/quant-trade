@@ -40,13 +40,15 @@ def evaluate(c, bundle):
     return [simulate(c, bundle)] + [simulate(c, bundle, symbol) for symbol in c["benchmarks"]]
 
 
-def run(c, root, output):
+def run(c, root, output, *, run_mode="research"):
+    if run_mode not in ("research", "diagnostic"):
+        raise ValueError("run_mode must be research or diagnostic")
     c = validate(c)
     output = Path(output)
     if output.exists():
         raise ValueError(f"output directory already exists: {output}; choose a new path to preserve results")
     try:
-        bundle = prepare(c, root)
+        bundle = prepare(c, root, permission_policy="diagnostic" if run_mode == "diagnostic" else "require")
     except Refusal as exc:
         write_json(output / "validation.json", exc.report)
         raise
@@ -57,9 +59,11 @@ def run(c, root, output):
     info["configuration_sha256"] = digest(canonical(frozen))
     info["data"] = bundle["metadata"]
     info["result_sha256"] = digest(canonical(portfolios))
-    result = {"schema_version": 1, "configuration": frozen, "description": describe(c),
+    result = {"schema_version": 1, "run_mode": run_mode, "configuration": frozen, "description": describe(c),
               "validation": bundle["validation"], "provenance": info, "portfolios": portfolios}
     output.mkdir(parents=True)
+    if run_mode == "diagnostic":
+        (output / "DIAGNOSTIC-ONLY.txt").write_text("DIAGNOSTIC ONLY. Existing local snapshots were processed for software testing. Source permissions may remain unresolved. This does not grant data rights or constitute an accepted historical research result. See validation.json and results.json.\n", encoding="utf-8")
     write_json(output / "effective-config.json", frozen)
     write_json(output / "validation.json", bundle["validation"])
     write_json(output / "results.json", result)

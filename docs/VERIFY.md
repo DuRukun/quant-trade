@@ -9,6 +9,8 @@ Routine engineering decisions and tests do not need your approval. The 50% SPY /
 5. **Choose the research design before evaluating.** The example interval is explicitly 2005-01-03 through 2025-12-31. Holdout/walk-forward windows, Sharpe objective, candidate counts and event minima are illustrative. Freeze choices before viewing holdout results. Walk-forward starts a fresh account for each test window and reports folds separately; verify whether this answers your question or whether you later need continuous-account evaluation.
 6. **Inspect the evidence after an authorized run.** Open `report.html` and `validation.json`; check requested/actual session boundaries, data coverage and warnings, first few signal-date/fill-date pairs, distributions, idle cash, cash-limited fills, event counts and out-of-sample status. Run `replay` and check its matching result hash. Passing checks does not prove a profitable strategy or perfect source accuracy.
 
+For software testing before the data-use question is resolved, explicitly choose **Diagnostic backtest · local snapshots only**. You do not need to create a fictitious permission file. That separate mode preserves source-use warnings and all data-integrity checks and marks its output as diagnostic; it does not satisfy the accepted-research criteria above.
+
 To inspect the effective behavior without any market-data access:
 
 ```powershell
