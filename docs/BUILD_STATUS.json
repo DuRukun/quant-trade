@@ -18,8 +18,8 @@
   "tested_runtime": "Windows / Python 3.12.7",
   "unit_and_integration_tests": {
     "command": "python -m unittest discover -s tests -v",
-    "count": 48,
-    "result": "passed; includes scoped Trash/restore and compatible startup"
+    "count": 49,
+    "result": "passed; includes Windows exclusive port binding, Trash/restore and diagnostic recovery"
   },
   "verified_behaviors": [
     "next-session execution and future-data isolation",
@@ -36,8 +36,8 @@
     "browser_qa": "passed: desktop/mobile, diagnostic retry, default mode, Trash/restore, bulk refused cleanup and outdated-server detection",
     "javascript_errors": 0,
     "source_and_ui_push": "see Git history; local data/results/workspace are excluded",
-    "tests": 48,
-    "version": "0.3.2",
+    "tests": 49,
+    "version": "0.3.3",
     "wheel_assets": "verified"
   }
 }

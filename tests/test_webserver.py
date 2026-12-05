@@ -269,3 +269,8 @@ class WebServerTests(unittest.TestCase):
         with patch("quanttrade.webserver.urlopen", side_effect=OSError("no matching service")), patch("quanttrade.webserver.create_server", side_effect=[OSError(errno.EADDRINUSE, "in use"), fake]) as create:
             serve(self.root)
             self.assertEqual(create.call_args.args[-1], 8766)
+
+    def test_port_binding_is_exclusive(self):
+        with self.assertRaises(OSError):
+            another = create_server(self.root, port=self.port)
+            another.server_close()

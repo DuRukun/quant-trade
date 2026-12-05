@@ -11,6 +11,8 @@ import secrets
 import threading
 import uuid
 import errno
+import os
+import socket
 from urllib.request import urlopen
 
 from . import __version__
@@ -25,6 +27,17 @@ from .workflow import run
 WEB = Path(__file__).parent / "web"
 ACTIONS = {"validate", "backtest", "diagnostic", "compare", "sweep", "optimize", "evaluate", "walk-forward", "robustness"}
 API_VERSION = 2
+
+
+class LocalHTTPServer(ThreadingHTTPServer):
+    # Windows SO_REUSEADDR can permit two listeners on the same address, routing
+    # clients to a stale process. Each UI instance must own its port exclusively.
+    allow_reuse_address = False
+
+    def server_bind(self):
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 def now():
@@ -457,7 +470,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def create_server(project, data=None, outputs=None, workspace=None, port=8765):
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = LocalHTTPServer(("127.0.0.1", port), Handler)
     server.studio = Studio(project, data, outputs, workspace)
     return server
 
@@ -482,7 +495,7 @@ def serve(project, data=None, outputs=None, workspace=None, port=None, *, open_b
                 server = create_server(project, data, outputs, workspace, candidate)
                 break
             except OSError as exc:
-                if exc.errno != errno.EADDRINUSE and getattr(exc, "winerror", None) != 10048:
+                if exc.errno != errno.EADDRINUSE and not (os.name == "nt" and getattr(exc, "winerror", None) in (10048, 10013)):
                     raise
         if server is None:
             raise ValueError("no available UI port in 8765–8784; choose --port explicitly")

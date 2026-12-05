@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "quant-trade-local"
-version = "0.3.2"
+version = "0.3.3"
 description = "Local daily ETF volatility research and backtesting"
 requires-python = ">=3.10"
 dependencies = ["yfinance==0.2.66", "exchange-calendars==4.11.3", "tzdata==2025.2", "packaging==25.0"]
