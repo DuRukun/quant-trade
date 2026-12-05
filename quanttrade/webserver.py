@@ -23,10 +23,11 @@ from .research import compare, sweep, chronological, robustness
 from .util import canonical, write_json
 from .validation import prepare, Refusal
 from .workflow import run
+from .preview import PreviewCache
 
 WEB = Path(__file__).parent / "web"
 ACTIONS = {"validate", "backtest", "diagnostic", "compare", "sweep", "optimize", "evaluate", "walk-forward", "robustness"}
-API_VERSION = 2
+API_VERSION = 3
 
 
 class LocalHTTPServer(ThreadingHTTPServer):
@@ -66,6 +67,19 @@ class Studio:
         self.jobs = {}
         self.active = None
         self.history_cache = {}
+        self.preview_cache = PreviewCache()
+        self.preview_busy = False
+
+    def preview(self, configuration):
+        with self.lock:
+            if self.active or self.preview_busy:
+                raise RuntimeError("another local calculation is in progress; preview can retry shortly")
+            self.preview_busy = True
+        try:
+            return self.preview_cache.calculate(configuration, self.data)
+        finally:
+            with self.lock:
+                self.preview_busy = False
 
     def health(self):
         return {"version": __version__, "api_version": API_VERSION, "project": str(self.project),
@@ -288,8 +302,8 @@ class Studio:
         if action == "robustness" and not isinstance(spec, list):
             raise ValueError("robustness specification must be a JSON array")
         with self.lock:
-            if self.active:
-                raise RuntimeError("a local job is already running; wait for it to finish")
+            if self.active or self.preview_busy:
+                raise RuntimeError("a local calculation is already running; wait for it to finish")
             key = uuid.uuid4().hex
             job = {"id": key, "action": action, "status": "running", "started_utc": now(), "log": [],
                    "configuration": config, "specification": spec}
@@ -457,12 +471,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, {"configuration": config, "description": describe(config)})
             elif path == "/api/jobs":
                 self.send(202, self.studio.start_job(body))
+            elif path == "/api/preview":
+                self.send(200, self.studio.preview(body))
             elif path == "/api/studies/trash":
                 self.send(200, self.studio.trash_studies(body.get("ids")))
             elif path == "/api/studies/restore":
                 self.send(200, self.studio.restore_study(body.get("trash_id")))
             else:
                 self.send(404, {"error": "not found"})
+        except Refusal as exc:
+            self.send(422, {"error": "Preview refused: required data or assumptions failed validation", "validation": exc.report})
         except RuntimeError as exc:
             self.send(409, {"error": str(exc)})
         except (ValueError, KeyError, TypeError, OSError) as exc:

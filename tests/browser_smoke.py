@@ -52,7 +52,8 @@ def main():
                         expect(page.locator("#global-message")).to_contain_text("Saved a new local configuration")
                         assert len(list((root / "workspace/configs").glob("*.json"))) == 2
 
-                        page.locator("details.advanced summary").click()
+                        page.locator("#advanced-settings > summary").click()
+                        page.locator("details.advanced summary").filter(has_text="Complete configuration").click()
                         advanced = json.loads(page.input_value("#config-json"))
                         assert advanced["assets"] == {"SPY": .7, "QQQ": .3}
                         assert advanced["parameters"]["targets"][0] == .35
@@ -62,6 +63,7 @@ def main():
                         page.click("#apply-json")
                         expect(page.locator("#slippage")).to_have_value("7")
                         expect(page.locator("#run-study")).to_be_enabled()
+                        page.locator("#research-tools > summary").click()
                         page.click("#run-study")
                         expect(page.locator("#job-status")).to_have_text("Completed", timeout=30000)
                         expect(page.locator("#result-panel #chart svg")).to_be_visible(timeout=10000)
@@ -118,8 +120,10 @@ def main():
                         expect(page.locator("#workflow-recommendation")).to_contain_text("preselected")
                         expect(page.locator("#job-panel")).to_be_hidden()
                         page.locator('.nav-button[data-view="workspace"]').click()
+                        page.locator("#research-tools > summary").click()
                         expect(page.locator("#diagnostic-note")).to_be_visible()
-                        page.locator("details.advanced summary").click()
+                        page.locator("#advanced-settings > summary").click()
+                        page.locator("details.advanced summary").filter(has_text="Complete configuration").click()
                         page.fill("#config-json", "{")
                         page.click("#apply-json")
                         expect(page.locator("#global-message")).to_contain_text("JSON was not applied")

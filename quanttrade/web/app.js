@@ -11,14 +11,15 @@ const get = (object, path) => path.split(".").reduce((o,k) => o[k], object);
 function set(object, path, value) { const keys=path.split("."); const last=keys.pop(); keys.reduce((o,k) => o[k],object)[last]=value; }
 const state = {configuration:null, configurations:[], data:[], history:[], specs:{}, valid:false, dirty:false,
   jsonDirty:false, job:null, selected:null, chartField:"nav_usd", chartHidden:new Set(), result:null, descriptionRequest:0,
-  checked:new Set(), trash:[], showTrash:false, backendCompatible:false, recommendedAction:false};
+  checked:new Set(), trash:[], showTrash:false, backendCompatible:false, recommendedAction:false, jobStayOnWorkspace:false,
+  preview:{enabled:false,inFlight:false,pending:false,timer:null,revision:0,completedRevision:-1,result:null,chartField:"nav_usd",chartHidden:new Set(),savedKey:null,savingKey:null}};
 let descriptionTimer;
 
 async function api(path, body) {
   const options = body === undefined ? {} : {method:"POST",headers:{"Content-Type":"application/json","X-Quanttrade-Token":$('meta[name="api-token"]').content},body:JSON.stringify(body)};
   const response = await fetch(path, options);
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || `Request failed (${response.status})`);
+  if (!response.ok) {const error=new Error(result.error || `Request failed (${response.status})`);error.status=response.status;error.body=result;throw error;}
   return result;
 }
 
@@ -35,17 +36,23 @@ function view(name) {
   $$(".nav-button").forEach(el=>{el.classList.toggle("active",el.dataset.view===name); if(el.dataset.view===name) el.setAttribute("aria-current","page"); else el.removeAttribute("aria-current");});
   $("#breadcrumb").textContent={workspace:"Workspace / Strategy",data:"Workspace / Data library",results:"Workspace / Results"}[name];
   if (location.hash!==`#${name}`) history.replaceState(null,"",`#${name}`);
+  if(name==="workspace" && state.preview.enabled)queuePreview();
+  if(name==="workspace" && state.preview.result && $("#preview-chart"))drawChart("preview");
 }
 
 function buttons() {
   const busy=state.job?.status==="running";
-  $("#run-study").disabled=!state.backendCompatible || busy || !state.valid || state.jsonDirty;
+  $("#run-study").disabled=!state.backendCompatible || busy || state.preview.inFlight || !state.valid || state.jsonDirty;
   $("#save-config").disabled=!state.backendCompatible || !state.valid || state.jsonDirty;
   $("#run-study").innerHTML=busy ? "Study in progress…" : $("#action").value==="diagnostic" ? "Run diagnostic <span aria-hidden='true'>→</span>" : "Run study <span aria-hidden='true'>→</span>";
   $("#config-state").textContent=state.jsonDirty ? "Unapplied JSON edits" : state.dirty ? "Unsaved edits" : state.configuration?.illustrative ? "Illustrative settings" : "Research configuration";
   $("#json-state").textContent=state.jsonDirty ? "Apply or discard before running" : "In sync with the form";
   $("#delete-selected").disabled=!state.backendCompatible || busy || !state.checked.size || state.showTrash;
   $("#clear-refused").disabled=!state.backendCompatible || busy || !state.history.some(r=>r.status==="refused" && !r.parent_id && r.deletable);
+  $("#preview-once").disabled=!state.backendCompatible || busy || state.preview.inFlight || !state.valid || state.jsonDirty;
+  $("#preview-live").disabled=!state.backendCompatible;
+  $("#preview-save").disabled=!freshPreview() || busy || state.preview.inFlight || state.preview.savedKey===state.preview.result?.preview.key;
+  $("#preview-save").textContent=state.preview.savedKey && state.preview.savedKey===state.preview.result?.preview.key ? "Saved" : "Save this backtest";
 }
 
 function configurationOptions(selected="default") {
@@ -55,6 +62,8 @@ function configurationOptions(selected="default") {
 
 function fillConfiguration(configuration) {
   state.configuration=copy(configuration); state.valid=false; state.dirty=false; state.jsonDirty=false;
+  state.warmupAutoAdjusted=false;
+  invalidatePreview();
   $$("[data-path]").forEach(input=>{
     const value=get(configuration,input.dataset.path);
     if(input.type==="checkbox") input.checked=value;
@@ -62,7 +71,7 @@ function fillConfiguration(configuration) {
   });
   const weight=(configuration.assets.SPY || 0)*100;
   $("#spy-weight").value=weight; allocationLabels(weight);
-  stages(); syncJSON(); readiness(); strategyVisibility(); describeNow(); buttons();
+  stages(); syncJSON(); readiness(); strategyVisibility();ruleHelp();describeNow(); buttons();
 }
 
 function allocationLabels(weight) { $("#spy-label").textContent=`SPY ${number(weight)}%`; $("#qqq-label").textContent=`QQQ ${number(100-weight)}%`; }
@@ -73,7 +82,7 @@ function strategyVisibility() {
   $("#initial").value=buy?100:state.configuration.initial_exposure*100;
 }
 function syncJSON() { if(!state.jsonDirty) $("#config-json").value=JSON.stringify(state.configuration,null,2); }
-function changed() {state.dirty=true;state.valid=false;state.descriptionRequest++;syncJSON();strategyVisibility();readiness();buttons();clearTimeout(descriptionTimer);descriptionTimer=setTimeout(describeNow,250);}
+function changed() {state.dirty=true;state.valid=false;state.descriptionRequest++;invalidatePreview();syncJSON();strategyVisibility();readiness();ruleHelp();buttons();clearTimeout(descriptionTimer);descriptionTimer=setTimeout(describeNow,250);}
 
 async function describeNow() {
   const request=++state.descriptionRequest;
@@ -82,10 +91,12 @@ async function describeNow() {
     const result=await api("/api/describe",state.configuration);
     if(request!==state.descriptionRequest) return;
     state.valid=true; $("#description").textContent=result.description; error.classList.add("hidden");
+    queuePreview();
   } catch(e) {
     if(request!==state.descriptionRequest) return;
     state.valid=false; error.textContent=e.message; error.classList.remove("hidden");
     $("#description").textContent="Review the configuration fields below before running this study.";
+    $("#preview-status").textContent="Fix the configuration above before updating the preview.";
   }
   buttons();
 }
@@ -141,15 +152,16 @@ async function save() {
   } catch(e) {message(e.message);}
 }
 
-async function startJob() {
+async function startJob(options={}) {
   if(!state.valid || state.jsonDirty) return;
-  const action=$("#action").value;
+  const action=options.action || $("#action").value;
   try {
-    const payload={action,configuration:state.configuration};
+    const payload={action,configuration:options.configuration || state.configuration};
     if(["sweep","evaluate","optimize","walk-forward","robustness"].includes(action)) payload.specification=JSON.parse($("#experiment-json").value);
+    state.jobStayOnWorkspace=options.stayOnWorkspace===true;
     state.job={status:"running"}; buttons();
     state.job=await api("/api/jobs",payload);message("");showJob(state.job);pollJob(state.job.id);
-  } catch(e) {state.job=null;buttons();message(e.message);}
+  } catch(e) {state.job=null;state.preview.savingKey=null;buttons();message(e.message);}
 }
 
 function showJob(job) {
@@ -172,7 +184,14 @@ async function pollJob(id) {
     const job=await api(`/api/job?id=${encodeURIComponent(id)}`);state.job=job;showJob(job);
     if(job.status==="running") {setTimeout(()=>pollJob(id),900);return;}
     await refreshHistory();
-    if(["completed","refused"].includes(job.status)) {view("results");await openResult(job.result_id);}
+    if(state.jobStayOnWorkspace){
+      const output=$("#preview-save-status");
+      if(job.status==="completed"){
+        state.preview.savedKey=state.preview.savingKey;
+        output.innerHTML=`Saved with the full ledger and reproducibility files. <button class="text-button" data-view="results" data-result="${escape(job.result_id)}">Open saved study</button>`;
+      }else output.textContent=job.error || "The saved study could not be completed.";
+      state.preview.savingKey=null;state.jobStayOnWorkspace=false;$("#job-panel").classList.add("hidden");buttons();queuePreview();
+    }else if(["completed","refused"].includes(job.status)) {view("results");await openResult(job.result_id);}
   } catch(e) {
     state.job=null;buttons();message(`Cannot read job status: ${e.message}. Refresh history after the server is available.`);
   }
@@ -283,31 +302,132 @@ function researchResult(c) {
   return html;
 }
 
-function drawChart() {
-  const content=state.result.content;
+function portfolioLabel(name) {
+  return {volatility:"Your volatility strategy",buy_hold:"Buy & hold basket",buy_hold_SPY:"Buy & hold SPY",buy_hold_QQQ:"Buy & hold QQQ"}[name] || name;
+}
+
+function ruleHelp() {
+  const c=state.configuration;if(!c)return;
+  const p=c.parameters, first=p.targets[0], invested=c.initial_cash_usd*first;
+  const shares=Object.entries(c.assets).map(([symbol,weight])=>`${money(invested*weight)} ${symbol}`).join(" + ");
+  $("#buy-rule-help").textContent=p.sizing==="target" ? "When the index reaches a level, request this total share of your account invested. It is not an additional purchase of that size." : "Advanced incremental mode: each stage adds the shown percentage points to the target exposure, capped at 100%.";
+  $("#stage-example").textContent=p.sizing==="target" ? `Example: ${pct(first,0)} of ${money(c.initial_cash_usd)} is ${money(invested)} invested (${shares}), before costs and share rounding.` : `A ${pct(first,0)} stage adds ${pct(first,0)} of account exposure to the existing target; higher stages can add more.`;
+  const sell=p.reduction===1 ? `Move the exposure target to ${pct(p.baseline,0)} after ${p.exit_days} consecutive trading days below ${p.exit_level}.` : `Reduce the target's excess above ${pct(p.baseline,0)} by ${pct(p.reduction,0)} after every ${p.exit_days} consecutive trading days below ${p.exit_level}.`;
+  $("#sell-summary").textContent=`Sell instruction: ${sell}${state.warmupAutoAdjusted?` Earlier observations were increased to ${c.warmup_sessions} to support this rule.`:""}`;
+  $("#simple-description").textContent=c.strategy==="buy_hold" ? "Buy the selected ETF basket at the first session's execution price, subject to costs and cash. Hold it through the period. The volatility rules are not used." : `Start ${pct(c.initial_exposure,0)} invested. Watch completed daily ${c.signal} levels. ${p.trigger==="crossing"?"Buy only when a level is crossed from below.":"An unused buy level can trigger when the index is at or above it."} ${p.jump==="highest"?"A jump handles all newly reached stages in one adjustment.":"A jump consumes the lowest eligible stage first."} ${sell} ${p.reset==="exit"?"Buy stages become available again after the low-volatility exit.":"A stage becomes available again after the index falls below its level."}`;
+  const defaults=state.configurations.find(item=>item.id==="default")?.configuration;
+  const advanced=["strategy","initial_exposure","parameters.trigger","parameters.sizing","parameters.jump","parameters.reset","parameters.baseline","parameters.reduction","parameters.cooldown_days","warmup_sessions","execution","metrics","benchmarks","snapshot_ids"];
+  const count=defaults?advanced.filter(path=>JSON.stringify(get(c,path))!==JSON.stringify(get(defaults,path))).length:0;
+  $("#advanced-settings-badge").textContent=count?`${count} custom group${count===1?"":"s"}`:"Defaults";
+  $("#advanced-settings-badge").className=`badge ${count?"amber":"neutral"}`;
+}
+
+function freshPreview() {
+  return !!state.preview.result && state.preview.completedRevision===state.preview.revision && state.valid && !state.jsonDirty;
+}
+
+function invalidatePreview() {
+  const p=state.preview;p.revision++;p.pending=true;clearTimeout(p.timer);
+  $("#preview-error").classList.add("hidden");
+  if(p.result){
+    $("#preview-result").classList.add("preview-stale");
+    $("#preview-freshness").textContent="Previous settings - this result is out of date.";
+    $("#preview-freshness").classList.remove("hidden");
+  }
+  $("#preview-status").textContent=p.enabled?"Waiting for valid settings and a pause in editing...":"Settings changed. Preview once or enable automatic updates.";
+  buttons();
+}
+
+function queuePreview(delay=650) {
+  const p=state.preview;
+  if(!p.enabled || !state.valid || state.jsonDirty || !state.backendCompatible)return;
+  if($("#view-workspace").classList.contains("hidden") || state.job?.status==="running"){p.pending=true;return;}
+  clearTimeout(p.timer);p.pending=true;
+  if(p.inFlight)return;
+  $("#preview-status").textContent="Waiting briefly for your edits...";
+  p.timer=setTimeout(()=>calculatePreview(),delay);
+}
+
+async function calculatePreview(manual=false) {
+  const p=state.preview;
+  if((!p.enabled && !manual) || p.inFlight || !state.valid || state.jsonDirty || !state.backendCompatible || state.job?.status==="running")return;
+  clearTimeout(p.timer);p.inFlight=true;p.pending=false;
+  const revision=p.revision, configuration=copy(state.configuration);
+  $("#preview-status").textContent="Calculating the historical backtest...";
+  $("#preview-result").setAttribute("aria-busy","true");buttons();
+  let retry=false;
+  try{
+    const result=await api("/api/preview",configuration);
+    if(revision!==p.revision){p.pending=true;return;}
+    p.result=result;p.completedRevision=revision;
+    $("#preview-error").classList.add("hidden");
+    renderPreview();
+  }catch(e){
+    if(revision!==p.revision){p.pending=true;return;}
+    if(e.status===409){$("#preview-status").textContent="Another local calculation is finishing. Preview will retry when available.";retry=true;}
+    else{
+      $("#preview-status").textContent="Current settings could not be previewed.";
+      const errors=e.body?.validation?.errors || [e.message];
+      $("#preview-error").innerHTML=`<strong>Preview not available for these settings</strong><ul>${errors.map(item=>`<li>${escape(item)}</li>`).join("")}</ul>`;
+      $("#preview-error").classList.remove("hidden");
+    }
+  }finally{
+    p.inFlight=false;$("#preview-result").setAttribute("aria-busy","false");buttons();
+    if(p.enabled && (p.pending || revision!==p.revision || retry))queuePreview(retry?1000:650);
+  }
+}
+
+function renderPreview() {
+  const result=state.preview.result, main=result.portfolios[0], m=main.metrics, c=result.configuration;
+  const metrics=`<div class="metric-grid preview-metrics"><div class="metric-card"><span>Total return</span><strong>${pct(m.total_return)}</strong><small>Includes time spent in cash.</small></div><div class="metric-card"><span>Yearly growth (CAGR)</span><strong>${pct(m.cagr)}</strong><small>Annualized across the full period.</small></div><div class="metric-card"><span>Worst fall from a peak</span><strong>${pct(m.maximum_drawdown)}</strong><small>Maximum drawdown.</small></div><div class="metric-card"><span>ETF purchases / sales</span><strong>${number(m.trade_count,0)}</strong><small>Each ETF fill counts as one trade.</small></div></div>`;
+  let html=`<section class="card chart-card"><div class="chart-toolbar"><h2 id="preview-chart-title">Equity - USD</h2><div class="segments" aria-label="Live preview chart metric">${[["nav_usd","Account value"],["drawdown","Drawdown"],["exposure","Invested %"]].map(([key,label])=>`<button data-chart="${key}" data-chart-context="preview" class="${state.preview.chartField===key?"active":""}">${label}</button>`).join("")}</div></div><div id="preview-chart" class="chart-container"></div><div id="preview-chart-legend" class="chart-legend"></div><p class="footnote">${escape(c.start)} to ${escape(c.end)} - ${number(result.validation.duration_years)} years. Final holdings are valued at the last close; they are not automatically sold.</p></section>`;
+  html+=metrics;
+  html+='<section class="card preview-benchmarks"><h2>How it compares</h2>'+table(["Portfolio","Total return","Yearly growth","Worst fall"],result.portfolios.map(portfolio=>[portfolioLabel(portfolio.name),pct(portfolio.metrics.total_return),pct(portfolio.metrics.cagr),pct(portfolio.metrics.maximum_drawdown)]))+'<p class="field-help">Buy-and-hold benchmarks invest at the start using the same initial cash, costs and distribution model.</p></section>';
+  html+=warningBlock(result.validation);
+  html+=`<p class="footnote preview-caveat">Diagnostic software preview using local snapshots. ${escape(result.preview.multiple_testing)} Server-session calculations: ${result.preview.session_calculations}. No study was saved.</p>`;
+  $("#preview-result").innerHTML=html;$("#preview-result").classList.remove("preview-stale");
+  $("#preview-result").dataset.threshold=String(c.parameters.thresholds[0]);
+  $("#preview-result").dataset.end=c.end;
+  $("#preview-freshness").textContent="Matches the current settings. Unsaved diagnostic preview.";$("#preview-freshness").classList.remove("hidden");
+  $("#preview-status").textContent=`Updated in ${number(result.preview.calculation_ms/1000,2)}s${result.preview.cached?" (cached calculation)":""}. Nothing added to Saved studies.`;
+  drawChart("preview");buttons();
+}
+
+async function savePreview() {
+  if(!freshPreview())return;
+  state.preview.savingKey=state.preview.result.preview.key;
+  $("#preview-save-status").textContent="Saving the full backtest and ledger...";
+  await startJob({action:"diagnostic",configuration:state.preview.result.configuration,stayOnWorkspace:true});
+}
+
+function drawChart(context="history") {
+  const live=context==="preview", local=live?state.preview:state;
+  const find=suffix=>document.querySelector(`#${live?'preview-':''}${suffix}`);
+  const content=live?state.preview.result:state.result?.content;
+  if(!content || !find('chart'))return;
   const research=!content.portfolios;
-  const field=research ? "cagr" : state.chartField;
+  const field=research ? "cagr" : local.chartField;
   const titles={nav_usd:"Equity · USD",drawdown:"Drawdown",exposure:"Invested exposure",cash_allocation:"Cash and receivables allocation"};
-  if($("#chart-title")) $("#chart-title").textContent=titles[field];
-  $$("[data-chart]").forEach(el=>el.classList.toggle("active",el.dataset.chart===field));
-  const series=research ? [{name:"Training / sensitivity CAGR",rows:content.rows.map((r,i)=>({date:`Trial ${r.trial}${r.fold!==undefined?` · fold ${r.fold}`:""}`,cagr:r.metrics?.cagr,index:i}))}] : content.portfolios.map(p=>({name:p.name,rows:p.equity}));
+  if(find('chart-title')) find('chart-title').textContent=titles[field];
+  $$("[data-chart]").filter(el=>(el.dataset.chartContext || "history")===context).forEach(el=>el.classList.toggle("active",el.dataset.chart===field));
+  const series=research ? [{name:"Training / sensitivity CAGR",rows:content.rows.map((r,i)=>({date:`Trial ${r.trial}${r.fold!==undefined?` · fold ${r.fold}`:""}`,cagr:r.metrics?.cagr,index:i}))}] : content.portfolios.map(p=>({name:live?portfolioLabel(p.name):p.name,rows:p.equity}));
   const colors=["#007f70","#9b79b8","#d89943","#5277a8"];
-  $("#chart-legend").innerHTML=series.map((s,i)=>`<button class="legend-item ${state.chartHidden.has(s.name)?"inactive":""}" data-series="${escape(s.name)}" aria-pressed="${!state.chartHidden.has(s.name)}"><span class="legend-line" style="background:${colors[i%colors.length]}"></span>${escape(s.name)}</button>`).join("");
-  const active=series.filter(s=>!state.chartHidden.has(s.name));
+  find('chart-legend').innerHTML=series.map((s,i)=>`<button class="legend-item ${local.chartHidden.has(s.name)?"inactive":""}" data-series="${escape(s.name)}" data-chart-context="${context}" aria-pressed="${!local.chartHidden.has(s.name)}"><span class="legend-line" style="background:${colors[i%colors.length]}"></span>${escape(s.name)}</button>`).join("");
+  const active=series.filter(s=>!local.chartHidden.has(s.name));
   const values=active.flatMap(s=>s.rows.map(r=>r[field])).filter(Number.isFinite);
-  if(!values.length){$("#chart").innerHTML='<p class="history-empty">No defined observations to plot. Select a series or inspect the validation outcome.</p>';return;}
+  if(!values.length){find('chart').innerHTML='<p class="history-empty">No defined observations to plot. Select a series or inspect the validation outcome.</p>';return;}
   const isPercent=field!=="nav_usd";
   let lo=values.reduce((a,b)=>Math.min(a,b),Infinity), hi=values.reduce((a,b)=>Math.max(a,b),-Infinity);
   if(field==="drawdown") hi=0;
   const pad=(hi-lo)*.08 || Math.max(Math.abs(hi)*.05,.01);lo-=pad;hi+=pad;
   const count=Math.max(...series.map(s=>s.rows.length));
-  const width=Math.max(440,Math.min(1000,$("#chart").clientWidth*1.2)), right=width-20, span=right-65;
+  const width=Math.max(440,Math.min(1000,find('chart').clientWidth*1.2)), right=width-20, span=right-65;
   const x=i=>65+(i/Math.max(1,count-1))*span, y=v=>18+(hi-v)/(hi-lo)*255;
   const axis=v=>isPercent?pct(v,1):Math.abs(v)>=1e6?`$${number(v/1e6,1)}m`:`$${number(v/1000,0)}k`;
   let svg=`<svg viewBox="0 0 ${width} 320" role="img" aria-label="Research chart"><title>Research chart with benchmark comparison</title>`;
   for(let j=0;j<5;j++){const value=hi-(hi-lo)*j/4;const position=y(value);svg+=`<line x1="65" x2="${right}" y1="${position}" y2="${position}" stroke="#e7ede8"/><text x="53" y="${position+4}" text-anchor="end" fill="#7c8d91" font-size="11">${escape(axis(value))}</text>`;}
   series.forEach((s,i)=>{
-    if(state.chartHidden.has(s.name))return;
+    if(local.chartHidden.has(s.name))return;
     // A missing metric breaks the curve; it is never interpolated as a zero return.
     let segment=[];const segments=[];
     s.rows.forEach((r,j)=>{if(Number.isFinite(r[field]))segment.push(`${x(j).toFixed(2)},${y(r[field]).toFixed(2)}`);else{if(segment.length)segments.push(segment);segment=[];}});
@@ -317,8 +437,8 @@ function drawChart() {
   const base=series[0].rows;
   (width<600?[0,.5,1]:[0,.25,.5,.75,1]).forEach(f=>{const i=Math.round((base.length-1)*f);if(i>=0)svg+=`<text x="${x(i)}" y="306" text-anchor="${f===0?"start":f===1?"end":"middle"}" fill="#7c8d91" font-size="11">${escape(base[i].date)}</text>`;});
   svg+='<line class="hover-line" y1="18" y2="273" stroke="#9cafab" stroke-dasharray="3 4" visibility="hidden"/></svg><div class="chart-tooltip hidden"></div>';
-  $("#chart").innerHTML=svg;
-  const element=$("#chart svg"), tooltip=$("#chart .chart-tooltip"), line=$("#chart .hover-line");
+  find('chart').innerHTML=svg;
+  const element=find('chart').querySelector('svg'), tooltip=find('chart').querySelector('.chart-tooltip'), line=find('chart').querySelector('.hover-line');
   element.addEventListener("pointermove",e=>{
     const rect=element.getBoundingClientRect();const coordinate=(e.clientX-rect.left)/rect.width*width;
     if(coordinate<65 || coordinate>right){tooltip.classList.add("hidden");line.setAttribute("visibility","hidden");return;}
@@ -334,25 +454,33 @@ document.addEventListener("click",async e=>{
   const restore=e.target.closest("[data-restore-study]");if(restore)restoreStudy(restore.dataset.restoreStudy);
   const nav=e.target.closest("[data-view]");if(nav)view(nav.dataset.view);
   const result=e.target.closest("[data-result]");if(result)openResult(result.dataset.result);
-  const chart=e.target.closest("[data-chart]");if(chart){state.chartField=chart.dataset.chart;drawChart();}
-  const legend=e.target.closest("[data-series]");if(legend){const name=legend.dataset.series;state.chartHidden.has(name)?state.chartHidden.delete(name):state.chartHidden.add(name);drawChart();}
+  const chart=e.target.closest("[data-chart]");if(chart){const context=chart.dataset.chartContext || "history";const local=context==="preview"?state.preview:state;local.chartField=chart.dataset.chart;drawChart(context);}
+  const legend=e.target.closest("[data-series]");if(legend){const context=legend.dataset.chartContext || "history",local=context==="preview"?state.preview:state,name=legend.dataset.series;local.chartHidden.has(name)?local.chartHidden.delete(name):local.chartHidden.add(name);drawChart(context);}
   const remove=e.target.closest("[data-remove-stage]");if(remove){const i=Number(remove.dataset.removeStage);state.configuration.parameters.thresholds.splice(i,1);state.configuration.parameters.targets.splice(i,1);stages();changed();}
 });
 
 document.addEventListener("input",e=>{
   const input=e.target;
   if(input.matches("[data-check-study]")){input.checked?state.checked.add(input.dataset.checkStudy):state.checked.delete(input.dataset.checkStudy);historyList();}
-  if(input.matches("[data-path]")){let value=input.type==="checkbox"?input.checked:input.type==="number"?Number(input.value)/Number(input.dataset.scale || 1):input.value;set(state.configuration,input.dataset.path,value);changed();}
+  if(input.matches("[data-path]")){
+    let value=input.type==="checkbox"?input.checked:input.type==="number"?Number(input.value)/Number(input.dataset.scale || 1):input.value;
+    set(state.configuration,input.dataset.path,value);
+    if(input.dataset.path==="parameters.exit_days" && Number.isInteger(value) && value>state.configuration.warmup_sessions){state.configuration.warmup_sessions=value;$("#warmup").value=value;state.warmupAutoAdjusted=true;}
+    changed();
+  }
   if(input.matches("[data-stage]")){state.configuration.parameters[input.dataset.stageField][Number(input.dataset.stage)]=Number(input.value)/(input.dataset.stageField==="targets"?100:1);changed();}
 });
 
 $("#spy-weight").addEventListener("input",e=>{const weight=Number(e.target.value);state.configuration.assets={...(weight>0?{SPY:weight/100}:{}),...(weight<100?{QQQ:(100-weight)/100}:{})};allocationLabels(weight);changed();});
 $("#add-stage").onclick=()=>{const p=state.configuration.parameters;p.thresholds.push(p.thresholds.at(-1)+15);p.targets.push(Math.min(1,p.targets.at(-1)+.1));stages();changed();};
-$("#config-json").addEventListener("input",()=>{state.jsonDirty=true;buttons();});
+$("#config-json").addEventListener("input",()=>{state.jsonDirty=true;invalidatePreview();buttons();});
 $("#apply-json").onclick=async()=>{try{const result=await api("/api/describe",JSON.parse($("#config-json").value));fillConfiguration(result.configuration);state.dirty=true;buttons();message("");}catch(e){message(`JSON was not applied: ${e.message}`);}};
-$("#discard-json").onclick=()=>{state.jsonDirty=false;syncJSON();buttons();};
+$("#discard-json").onclick=()=>{state.jsonDirty=false;syncJSON();buttons();queuePreview();};
 $("#load-config").onclick=()=>{const selected=state.configurations.find(c=>c.id===$("#config-select").value);if(selected){clearTimeout(descriptionTimer);fillConfiguration(selected.configuration);$("#config-name").value=selected.title;message("");}};
 $("#save-config").onclick=save;
+$("#preview-live").onchange=()=>{state.preview.enabled=$("#preview-live").checked;invalidatePreview();if(state.preview.enabled)queuePreview(0);else $("#preview-status").textContent="Automatic updates paused. Preview manually or turn them on again.";};
+$("#preview-once").onclick=()=>calculatePreview(true);
+$("#preview-save").onclick=savePreview;
 $("#run-study").onclick=startJob;
 $("#action").onchange=()=>{state.recommendedAction=false;actionChanged();};
 $("#history-filter").oninput=historyList;
@@ -365,12 +493,12 @@ $("#dismiss-job").onclick=()=>$("#job-panel").classList.add("hidden");
 $("#refresh-data").onclick=async()=>{try{state.data=await api("/api/data");dataCards();message("");}catch(e){message(e.message);}};
 $("#refresh-history").onclick=async()=>{try{await refreshHistory();message("");}catch(e){message(e.message);}};
 window.addEventListener("hashchange",()=>view(location.hash.slice(1)));
-window.addEventListener("resize",()=>{if(state.result && !$("#view-results").classList.contains("hidden") && $("#chart"))drawChart();});
+window.addEventListener("resize",()=>{if(state.result && !$("#view-results").classList.contains("hidden") && $("#chart"))drawChart();if(state.preview.result && !$("#view-workspace").classList.contains("hidden") && $("#preview-chart"))drawChart("preview");});
 
 async function boot(){
   try{
     const data=await api("/api/bootstrap");state.configurations=data.configurations;state.data=data.data;state.history=data.history;state.specs=data.specifications;
-    state.backendCompatible=data.api_version===2;
+    state.backendCompatible=data.api_version===3;
     if(!state.backendCompatible){buttons();message("This tab is connected to an outdated server. Close this tab and launch start-ui.cmd, then use the address printed in its terminal. The newest server prevents this version mismatch.");return;}
     $("#server-version").textContent=`v${data.version} · ${location.origin}`;
     configurationOptions();fillConfiguration(state.configurations[0].configuration);dataCards();historyList();actionChanged();view(location.hash.slice(1));$("#project-path").textContent=data.project;

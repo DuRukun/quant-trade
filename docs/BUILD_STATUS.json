@@ -14,12 +14,20 @@
     "pinned_virtual_environment": "passed",
     "pip_check": "passed"
   },
+  "live_preview": {
+    "benchmark_and_metric_parity": "verified against saved engine",
+    "cache": "bounded; source-content and permission-file hashes checked",
+    "mode": "opt-in local diagnostic",
+    "persistent_outputs": "none until Save this backtest",
+    "required_runtime_dependencies_added": false,
+    "stale_results": "visibly marked; obsolete responses discarded"
+  },
   "real_data_status": "technical diagnostics only; accepted research blocked by provider permissions",
   "tested_runtime": "Windows / Python 3.12.7",
   "unit_and_integration_tests": {
     "command": "python -m unittest discover -s tests -v",
-    "count": 49,
-    "result": "passed; includes Windows exclusive port binding, Trash/restore and diagnostic recovery"
+    "count": 55,
+    "result": "passed; includes ephemeral preview, cache invalidation, no autosaves and saved-result parity"
   },
   "verified_behaviors": [
     "next-session execution and future-data isolation",
@@ -33,11 +41,11 @@
   "version_control": "Source committed and pushed; consult Git history for commit IDs.",
   "web_ui": {
     "backend_suite": "passed",
-    "browser_qa": "passed: desktop/mobile, diagnostic retry, default mode, Trash/restore, bulk refused cleanup and outdated-server detection",
+    "browser_qa": "passed: legacy workflows and playground; debounced edits, stale-response rejection, refusals, preserved advanced settings, no autosaves, same-page save, desktop/mobile charts",
     "javascript_errors": 0,
     "source_and_ui_push": "see Git history; local data/results/workspace are excluded",
-    "tests": 49,
-    "version": "0.3.3",
-    "wheel_assets": "verified"
+    "tests": 55,
+    "version": "0.4.0",
+    "wheel_assets": "verified for 0.4.0"
   }
 }

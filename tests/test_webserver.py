@@ -78,7 +78,7 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(len(data["data"]), 4)
         self.assertEqual(len(data["configurations"]), 2)
-        self.assertEqual(data["api_version"], 2)
+        self.assertEqual(data["api_version"], 3)
         self.assertEqual(self.request("/api/health")[1]["project"], str(self.root))
         self.assertEqual(self.request("/api/describe", DEFAULT, {"X-Quanttrade-Token": "bad"})[0], 403)
         self.assertEqual(self.request("/api/describe", DEFAULT, {"Origin": "https://example.com"})[0], 403)
@@ -274,3 +274,19 @@ class WebServerTests(unittest.TestCase):
         with self.assertRaises(OSError):
             another = create_server(self.root, port=self.port)
             another.server_close()
+
+    def test_preview_endpoint_never_adds_history_and_preserves_refusals(self):
+        config = install_fixture(self.root / "data")
+        status, preview, _ = self.request("/api/preview", config)
+        self.assertEqual(status, 200, preview)
+        self.assertEqual(preview["run_mode"], "diagnostic")
+        self.assertEqual(len(preview["portfolios"]), 3)
+        self.assertEqual(self.request("/api/history")[1], [])
+        status, cached, _ = self.request("/api/preview", config)
+        self.assertEqual(status, 200)
+        self.assertTrue(cached["preview"]["cached"])
+        config["end"] = "2020-03-02"
+        status, refused, _ = self.request("/api/preview", config)
+        self.assertEqual(status, 422)
+        self.assertFalse(refused["validation"]["passed"])
+        self.assertEqual(self.request("/api/history")[1], [])

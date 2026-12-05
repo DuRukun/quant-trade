@@ -11,6 +11,8 @@ Routine engineering decisions and tests do not need your approval. The 50% SPY /
 
 For software testing before the data-use question is resolved, explicitly choose **Diagnostic backtest · local snapshots only**. You do not need to create a fictitious permission file. That separate mode preserves source-use warnings and all data-integrity checks and marks its output as diagnostic; it does not satisfy the accepted-research criteria above.
 
+The playground also offers an unsaved **Preview backtest** and opt-in automatic updates beside the parameter controls. Core inputs have inline explanations; detailed assumptions are under Advanced with custom settings flagged. Previews use the same daily simulator and local data checks, retain diagnostic labels, and do not add saved studies. Selecting **Save this backtest** records the matching pinned data/configuration and full artifacts. Repeatedly inspecting the same period while editing settings remains exploratory and can overfit.
+
 To inspect the effective behavior without any market-data access:
 
 ```powershell
