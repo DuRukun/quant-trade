@@ -2,7 +2,7 @@
 
 Local daily ETF research for Windows and Python. The working example allocates **50% SPY / 50% QQQ** within its invested exposure, as selected by the user. Exposure amounts, volatility rules, costs and research windows are illustrative.
 
-Implemented: versioned local data/imports, run-specific validation, pure configurable volatility strategy, cash-account simulation, SPY/QQQ buy-and-hold benchmarks, HTML/JSON/CSV reports, parameter sweeps, chronological holdout selection, independent-account walk-forward, robustness and deterministic replay. There are no broker clients or live execution services.
+Implemented: a local web UI for configuration and visualization, versioned local data/imports, run-specific validation, pure configurable volatility strategy, cash-account simulation, SPY/QQQ buy-and-hold benchmarks, HTML/JSON/CSV reports, parameter sweeps, chronological holdout selection, independent-account walk-forward, robustness and deterministic replay. There are no broker clients or live execution services.
 
 **Acceptance is still blocked by data permissions.** Technical downloads and development diagnostics succeeded, but current official provider terms do not establish the required automated-download/normalized-storage rights. The current workflow refuses affected runs until actual permission is documented or authorized local data is imported. This is not a completed, verified permanently-free historical-data solution. See [source investigation](docs/SOURCES.md) and [acceptance status](docs/ACCEPTANCE.md).
 
@@ -18,6 +18,32 @@ python -m venv .venv
 ```
 
 Activation is optional. `python -m quanttrade` below assumes the intended environment's Python. An editable installation is optional: `python -m pip install --no-deps -e .` after dependencies are installed. The installed command is `quanttrade`.
+
+## Open the local web UI
+
+From the repository folder, double-click `start-ui.cmd`, or run:
+
+```powershell
+cd C:\Users\Ageha\projects\quant-trade
+.\.venv\Scripts\python.exe -m quanttrade serve
+```
+
+Open **http://127.0.0.1:8765** in your browser. Keep the terminal open; press Ctrl+C to stop. The server accepts only loopback connections. To choose another port, add `--port 8766`. No npm, Node, front-end build, external fonts, CDN, or additional runtime package is needed. All UI assets are included in the Python package.
+
+The **Strategy workspace** edits dates, capital, ETF weights, volatility rules, and execution assumptions. Advanced JSON exposes the complete schema. Apply JSON edits before running; save named versions to ignored `workspace/configs/` without overwriting prior configurations. The **Data library** shows local coverage and source-permission findings. It does not make provider requests or grant data permissions. The **Research results** view displays local history, equity/drawdown/exposure/cash charts with tooltips, benchmark tables, annual returns, ledgers, experiment sensitivity and out-of-sample folds, with report/CSV/JSON downloads. Earlier artifacts with unresolved data permissions are marked as development diagnostics.
+
+Choose a workflow in **Run a study**; experiment workflows expose their predeclared specification as editable JSON. All actions call the same engine as the CLI. One local job runs at a time; wait for completion before stopping the server. Validation refusals and failures are retained, without inventing performance. Default examples remain illustrative, and actual data/source evidence is still required. Saved configuration versions and research outputs stay local; Git pushes do not include them.
+
+Run the server from the repository folder so it can find `examples/`, `data/`, and `outputs/`, or pass `--project-dir PATH`. `--data-dir PATH` goes before `serve`; `--outputs-dir PATH` and `--workspace-dir PATH` can follow it. A packaged installation can serve the UI without Node; example experiment specifications are read from the chosen project's `examples/` folder.
+
+Optional browser QA uses synthetic software-test fixtures only:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe tests/browser_smoke.py
+```
+
+On Windows this test uses installed Microsoft Edge in headless mode. To use Playwright Chromium instead, run `python -m playwright install chromium` and set `QUANTTRADE_BROWSER_CHANNEL=chromium`. Browser tooling is optional and not required to use the UI. Playwright is Apache-2.0, pyee is MIT, and greenlet is MIT/Python-2.0; browser licenses apply separately. Test screenshots are saved under ignored `outputs/ui-qa/` and are not historical financial evidence.
 
 ## Data workflow
 

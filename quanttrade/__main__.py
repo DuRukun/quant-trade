@@ -35,6 +35,11 @@ def main(argv=None):
     p.add_argument("--metadata", type=Path, required=True)
     p = commands.add_parser("describe")
     p.add_argument("--config", default="examples/daily.json")
+    p = commands.add_parser("serve", help="start the local research web UI")
+    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--project-dir", type=Path, default=Path.cwd())
+    p.add_argument("--outputs-dir", type=Path)
+    p.add_argument("--workspace-dir", type=Path)
     for name in ("validate", "backtest", "sweep", "optimize", "evaluate", "walk-forward", "robustness"):
         p = commands.add_parser(name)
         p.add_argument("--config", default="examples/daily.json")
@@ -52,6 +57,14 @@ def main(argv=None):
     p.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
+        if args.command == "serve":
+            if not 0 <= args.port <= 65535:
+                raise ValueError("port must be between 0 and 65535 (0 selects an available port)")
+            from .webserver import serve
+            project = args.project_dir.resolve()
+            data = args.data_dir if args.data_dir.is_absolute() else project / args.data_dir
+            serve(project, data, args.outputs_dir, args.workspace_dir, args.port)
+            return 0
         if args.command in ("download", "update", "status"):
             symbols = ["VIX", "VXN", "SPY", "QQQ"] if args.symbol == "ALL" else [args.symbol]
             for symbol in symbols:

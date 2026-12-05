@@ -3,6 +3,7 @@ __pycache__/
 .venv/
 data/
 outputs/
+workspace/
 *.egg-info/
 build/
 dist/

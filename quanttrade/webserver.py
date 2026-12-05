@@ -1,0 +1,377 @@
+"""Loopback-only local research UI using the same offline workflow APIs as the CLI."""
+from copy import deepcopy
+from datetime import date, datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+import base64
+import json
+import mimetypes
+import secrets
+import threading
+import uuid
+
+from .config import DEFAULT, describe, validate
+from .market import load_snapshot
+from .permissions import research_authorization
+from .research import compare, sweep, chronological, robustness
+from .util import canonical, write_json
+from .validation import prepare, Refusal
+from .workflow import run
+
+WEB = Path(__file__).parent / "web"
+ACTIONS = {"validate", "backtest", "compare", "sweep", "optimize", "evaluate", "walk-forward", "robustness"}
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def identifier(path):
+    return base64.urlsafe_b64encode(path.as_posix().encode()).decode().rstrip("=")
+
+
+def within(root, relative):
+    target = (root / relative).resolve()
+    if not target.is_relative_to(root.resolve()):
+        raise ValueError("path is outside the local workspace")
+    return target
+
+
+class Studio:
+    def __init__(self, project, data=None, outputs=None, workspace=None):
+        self.project = Path(project).resolve()
+        self.data = Path(data or self.project / "data").resolve()
+        self.outputs = Path(outputs or self.project / "outputs").resolve()
+        self.workspace = Path(workspace or self.project / "workspace").resolve()
+        self.token = secrets.token_urlsafe(32)
+        self.lock = threading.Lock()
+        self.jobs = {}
+        self.active = None
+        self.history_cache = {}
+
+    def configurations(self):
+        values = [{"id": "default", "title": "Volatility · SPY + QQQ", "configuration": deepcopy(DEFAULT), "source": "Illustrative example"}]
+        buy = deepcopy(DEFAULT)
+        buy["strategy"] = "buy_hold"
+        values.append({"id": "buy-hold", "title": "Buy and hold · SPY + QQQ", "configuration": buy, "source": "Illustrative example"})
+        folder = self.workspace / "configs"
+        if folder.exists():
+            for path in sorted(folder.glob("*.json"), reverse=True):
+                if not path.resolve().is_relative_to(folder.resolve()):
+                    continue
+                try:
+                    item = json.loads(path.read_text(encoding="utf-8"))
+                    values.append({"id": path.stem, "title": item["title"], "configuration": validate(item["configuration"]),
+                                   "source": "Saved locally", "saved_utc": item["saved_utc"]})
+                except (ValueError, OSError, TypeError, KeyError):
+                    continue
+        return values
+
+    def save(self, title, configuration):
+        if not isinstance(title, str) or not 1 <= len(title.strip()) <= 80:
+            raise ValueError("give the configuration a name between 1 and 80 characters")
+        config = validate(configuration)
+        name = uuid.uuid4().hex
+        item = {"title": title.strip(), "configuration": config, "saved_utc": now()}
+        write_json(self.workspace / "configs" / f"{name}.json", item)
+        return {"id": name, **item, "source": "Saved locally"}
+
+    def data_status(self):
+        result = []
+        for symbol in ("SPY", "QQQ", "VIX", "VXN"):
+            item = {"symbol": symbol, "status": "missing", "authorization": "unresolved"}
+            try:
+                _, meta = load_snapshot(self.data, symbol)
+                item.update(status="stored", first_date=meta["first_date"], last_date=meta["last_date"],
+                            rows=meta["rows"], provider=meta["provider"], snapshot=meta["raw_sha256"],
+                            age_days=(date.today() - date.fromisoformat(meta["last_date"])).days)
+                item["update_check_due"] = item["age_days"] >= 7
+                try:
+                    research_authorization(self.data, meta)
+                    item["authorization"] = "documented"
+                except ValueError as exc:
+                    item["authorization_issue"] = str(exc)
+            except (ValueError, OSError, KeyError, TypeError) as exc:
+                item.update(status="unavailable", error=str(exc))
+            result.append(item)
+        return result
+
+    def run_folder(self, key):
+        try:
+            relative = base64.b64decode(key + "=" * (-len(key) % 4), altchars=b"-_", validate=True).decode()
+        except (ValueError, UnicodeError) as exc:
+            raise ValueError("invalid result identifier") from exc
+        folder = within(self.outputs, relative)
+        if not folder.is_dir() or not any((folder / name).is_file() for name in ("results.json", "research.json", "validation.json", "job.json")):
+            raise ValueError("result does not exist")
+        return folder
+
+    def diagnostic(self, folder, content=None):
+        if (folder / "DATA-PERMISSION-NOT-CLEARED.txt").exists():
+            return True
+        if content and "portfolios" in content:
+            return not content.get("validation", {}).get("authorizations")
+        if content and "rows" in content:
+            config = content.get("specification", {}).get("configuration", {})
+            # Early development research artifacts predate the authorization gate.
+            if any(name.startswith("research.py") for name in content.get("provenance", {}).get("source_files", {})) and not (folder / "job.json").exists():
+                return any("development" in p for p in folder.parts)
+            return not config and "development" in str(folder)
+        return False
+
+    def history(self):
+        entries = []
+        if not self.outputs.exists():
+            return entries
+        candidates = {}
+        for name in ("job.json", "validation.json", "results.json", "research.json"):
+            for path in self.outputs.rglob(name):
+                if path.resolve().is_relative_to(self.outputs):
+                    candidates[path.parent] = path
+        # Bound disk work for personal use; latest 200 result folders are shown.
+        paths = sorted(candidates.values(), key=lambda p: p.stat().st_mtime_ns, reverse=True)[:200]
+        for path in paths:
+            stamp = (path.stat().st_mtime_ns, path.stat().st_size)
+            cached = self.history_cache.get(path)
+            try:
+                if cached and cached[0] == stamp:
+                    entry = deepcopy(cached[1])
+                else:
+                    result = json.loads(path.read_text(encoding="utf-8"))
+                    relative = path.parent.relative_to(self.outputs)
+                    kind = "daily" if "portfolios" in result else "research" if "rows" in result else "job" if "action" in result else "validation"
+                    entry = {"id": identifier(relative), "name": relative.as_posix(), "kind": kind,
+                             "status": result.get("status", "refused" if result.get("passed") is False else "completed"),
+                             "modified_utc": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(),
+                             "diagnostic": self.diagnostic(path.parent, result)}
+                    if kind == "daily":
+                        entry.update(start=result["configuration"]["start"], end=result["configuration"]["end"],
+                                     metrics=result["portfolios"][0]["metrics"])
+                    elif kind == "research":
+                        entry.update(title=result["kind"], experiment_count=result["experiment_count"])
+                    else:
+                        entry["errors"] = result.get("errors", [])
+                    self.history_cache[path] = stamp, deepcopy(entry)
+                entries.append(entry)
+            except (ValueError, OSError, KeyError, TypeError):
+                continue
+        return entries
+
+    def result(self, key):
+        folder = self.run_folder(key)
+        path = next((within(folder, name) for name in ("results.json", "research.json", "validation.json", "job.json") if (folder / name).exists()))
+        result = json.loads(path.read_text(encoding="utf-8"))
+        files = [p.name for p in sorted(folder.iterdir()) if p.is_file() and p.suffix in (".json", ".csv", ".html") and p.resolve().is_relative_to(folder)]
+        return {"id": key, "name": folder.relative_to(self.outputs).as_posix(), "content": result,
+                "diagnostic": self.diagnostic(folder, result), "files": files}
+
+    def specs(self):
+        result = {}
+        for name in ("sweep", "holdout", "evaluate", "walk-forward", "robustness"):
+            path = self.project / "examples" / f"{name}.json"
+            if path.exists():
+                result[name] = json.loads(path.read_text(encoding="utf-8"))
+        return result
+
+    def start_job(self, body):
+        if not isinstance(body, dict) or set(body) - {"action", "configuration", "specification"}:
+            raise ValueError("job must contain action, configuration and optional specification")
+        action = body.get("action")
+        if action not in ACTIONS:
+            raise ValueError("unsupported research action")
+        config = validate(body.get("configuration"))
+        spec = body.get("specification")
+        if action in {"sweep", "optimize", "evaluate", "walk-forward", "robustness"} and spec is None:
+            raise ValueError("this action needs an experiment specification")
+        if action in {"sweep", "optimize", "evaluate", "walk-forward"} and not isinstance(spec, dict):
+            raise ValueError("experiment specification must be a JSON object")
+        if action == "robustness" and not isinstance(spec, list):
+            raise ValueError("robustness specification must be a JSON array")
+        with self.lock:
+            if self.active:
+                raise RuntimeError("a local job is already running; wait for it to finish")
+            key = uuid.uuid4().hex
+            job = {"id": key, "action": action, "status": "running", "started_utc": now(), "log": [],
+                   "configuration": config, "specification": spec}
+            self.jobs[key] = job
+            self.active = key
+        threading.Thread(target=self._work, args=(key, action, config, spec), daemon=True).start()
+        return self.get_job(key)
+
+    def get_job(self, key):
+        with self.lock:
+            if key not in self.jobs:
+                raise ValueError("job does not exist in this server session")
+            return deepcopy(self.jobs[key])
+
+    def _work(self, key, action, config, spec):
+        folder = self.outputs / f"ui-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{action}-{key[:8]}"
+        changes = {}
+        def progress(message):
+            with self.lock:
+                self.jobs[key]["log"].append(message)
+        try:
+            if action == "validate":
+                validation = prepare(config, self.data)["validation"]
+                write_json(folder / "validation.json", validation)
+                changes.update(validation=validation)
+            elif action == "backtest":
+                run(config, self.data, folder)
+            elif action == "compare":
+                other = deepcopy(config)
+                other["strategy"] = "buy_hold" if config["strategy"] == "volatility" else "volatility"
+                compare([config, other], self.data, folder)
+            elif action == "sweep":
+                sweep(config, self.data, folder, spec, progress)
+            elif action == "robustness":
+                robustness(config, self.data, folder, spec, progress)
+            else:
+                if action in {"optimize", "evaluate"} and len(spec.get("folds", [])) != 1:
+                    raise ValueError("holdout evaluation/optimization needs exactly one fold")
+                if action == "evaluate" and any(len(v) != 1 for v in spec.get("grid", {}).values()):
+                    raise ValueError("evaluation uses one preselected parameter configuration")
+                chronological(config, self.data, folder, spec, progress)
+            changes["status"] = "completed"
+        except Refusal as exc:
+            changes.update(status="refused", validation=exc.report, error=str(exc))
+            write_json(folder / "validation.json", exc.report)
+        except Exception as exc:
+            changes.update(status="failed", error=str(exc))
+        finally:
+            changes.update(finished_utc=now(), result_id=identifier(folder.relative_to(self.outputs)))
+            with self.lock:
+                self.jobs[key].update(changes)
+                snapshot = deepcopy(self.jobs[key])
+            try:
+                write_json(folder / "job.json", snapshot)
+            except OSError as exc:
+                with self.lock:
+                    self.jobs[key].update(status="failed", error=f"could not persist job: {exc}")
+            finally:
+                with self.lock:
+                    self.active = None
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "QuantTradeLocal/0.3"
+
+    @property
+    def studio(self):
+        return self.server.studio
+
+    def log_message(self, format, *args):
+        pass  # Avoid logging payloads or long polling noise.
+
+    def send(self, status, content, mime="application/json; charset=utf-8", download=None):
+        if not isinstance(content, bytes):
+            content = canonical(content)
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        if download:
+            self.send_header("Content-Disposition", f'attachment; filename="{download}"')
+        self.end_headers()
+        self.wfile.write(content)
+
+    def trusted(self):
+        host = self.headers.get("Host", "")
+        port = self.server.server_address[1]
+        if host not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            self.send(403, {"error": "this app only accepts local requests"})
+            return False
+        origin = self.headers.get("Origin")
+        if origin and origin != f"http://{host}":
+            self.send(403, {"error": "cross-origin requests are not accepted"})
+            return False
+        return True
+
+    def do_GET(self):
+        if not self.trusted():
+            return
+        url = urlsplit(self.path)
+        query = parse_qs(url.query)
+        try:
+            if url.path == "/":
+                content = (WEB / "index.html").read_text(encoding="utf-8").replace("__API_TOKEN__", self.studio.token)
+                self.send(200, content.encode(), "text/html; charset=utf-8")
+            elif url.path in ("/app.js", "/style.css"):
+                path = WEB / url.path[1:]
+                mime = "text/javascript; charset=utf-8" if path.suffix == ".js" else "text/css; charset=utf-8"
+                self.send(200, path.read_bytes(), mime)
+            elif url.path == "/api/bootstrap":
+                self.send(200, {"configurations": self.studio.configurations(), "data": self.studio.data_status(),
+                                "history": self.studio.history(), "specifications": self.studio.specs(),
+                                "project": str(self.studio.project), "active_job": self.studio.active})
+            elif url.path == "/api/data":
+                self.send(200, self.studio.data_status())
+            elif url.path == "/api/history":
+                self.send(200, self.studio.history())
+            elif url.path == "/api/result":
+                self.send(200, self.studio.result(query.get("id", [""])[0]))
+            elif url.path == "/api/job":
+                self.send(200, self.studio.get_job(query.get("id", [""])[0]))
+            elif url.path == "/api/artifact":
+                folder = self.studio.run_folder(query.get("id", [""])[0])
+                name = query.get("file", [""])[0]
+                file = within(folder, name)
+                if file.parent != folder or not file.is_file() or file.suffix not in (".html", ".json", ".csv"):
+                    raise ValueError("artifact is not available")
+                content = file.read_bytes()
+                if file.suffix == ".html" and self.studio.diagnostic(folder):
+                    content = b'<aside style="padding:24px;background:#fff0c2;color:#402d00;font:18px sans-serif">Development diagnostic. Data permissions were not cleared; this is not an accepted historical research result.</aside>' + content
+                self.send(200, content, (mimetypes.guess_type(file.name)[0] or "application/octet-stream") + "; charset=utf-8",
+                          download=file.name if file.suffix != ".html" else None)
+            else:
+                self.send(404, {"error": "not found"})
+        except (ValueError, KeyError, OSError, TypeError) as exc:
+            self.send(400, {"error": str(exc)})
+
+    def do_POST(self):
+        if not self.trusted():
+            return
+        if not secrets.compare_digest(self.headers.get("X-Quanttrade-Token", ""), self.studio.token):
+            self.send(403, {"error": "reload this page before making changes"})
+            return
+        try:
+            if self.headers.get_content_type() != "application/json":
+                raise ValueError("request must be application/json")
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 1_000_000:
+                raise ValueError("invalid request size (maximum 1 MB)")
+            body = json.loads(self.rfile.read(length))
+            if not isinstance(body, dict):
+                raise ValueError("request body must be a JSON object")
+            path = urlsplit(self.path).path
+            if path == "/api/configurations":
+                self.send(201, self.studio.save(body.get("title"), body.get("configuration")))
+            elif path == "/api/describe":
+                config = validate(body)
+                self.send(200, {"configuration": config, "description": describe(config)})
+            elif path == "/api/jobs":
+                self.send(202, self.studio.start_job(body))
+            else:
+                self.send(404, {"error": "not found"})
+        except RuntimeError as exc:
+            self.send(409, {"error": str(exc)})
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            self.send(400, {"error": str(exc)})
+
+
+def create_server(project, data=None, outputs=None, workspace=None, port=8765):
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.studio = Studio(project, data, outputs, workspace)
+    return server
+
+
+def serve(project, data=None, outputs=None, workspace=None, port=8765):
+    with create_server(project, data, outputs, workspace, port) as server:
+        print(f"Quant Trade: http://127.0.0.1:{server.server_address[1]} (Ctrl+C to stop)", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass

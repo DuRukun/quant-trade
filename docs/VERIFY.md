@@ -15,4 +15,4 @@ To inspect the effective behavior without any market-data access:
 .\.venv\Scripts\python.exe -m quanttrade describe --config examples/daily.json
 ```
 
-You can change the illustrative JSON and ask the coding agent to adjust strategy logic. Keep a result's pinned effective config and source archive unchanged so it remains reproducible. No GitHub commit or push has been made by this build continuation.
+You can edit the same configuration in the local web UI: run `python -m quanttrade serve`, then open http://127.0.0.1:8765. Save a named version, validate, and inspect results there. You can also change the illustrative JSON and ask the coding agent to adjust strategy logic. Keep a result's pinned effective config and source archive unchanged so it remains reproducible. Source changes are managed through Git; saved configurations, downloaded data and generated results stay local.

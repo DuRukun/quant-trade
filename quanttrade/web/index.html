@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="api-token" content="__API_TOKEN__">
+  <meta name="color-scheme" content="light">
+  <title>Quant Trade · Research studio</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="/" aria-label="Quant Trade home"><span class="brand-mark">q<span>t</span></span><span>Quant Trade<small>RESEARCH STUDIO</small></span></a>
+    <div class="sidebar-label">YOUR WORKSPACE</div>
+    <nav aria-label="Main navigation">
+      <button class="nav-button active" data-view="workspace"><span aria-hidden="true">◫</span>Strategy workspace</button>
+      <button class="nav-button" data-view="data"><span aria-hidden="true">▤</span>Data library<span id="data-count" class="nav-count">0</span></button>
+      <button class="nav-button" data-view="results"><span aria-hidden="true">⌁</span>Research results<span id="run-count" class="nav-count">0</span></button>
+    </nav>
+    <div class="sidebar-note"><span class="local-dot"></span><strong>Local research</strong><p>Your configurations and results stay on this computer.</p><span class="quiet">Daily ETF strategies · USD</span></div>
+  </aside>
+  <main>
+    <header class="topbar"><span id="breadcrumb">Workspace / Strategy</span><div><span class="badge neutral">Daily signals</span><span class="local-status"><span class="local-dot"></span>Local server</span></div></header>
+    <div id="global-message" class="notice hidden" role="alert"></div>
+    <section id="view-workspace" class="view">
+      <div class="page-heading"><div><p class="eyebrow">DESIGN YOUR RESEARCH</p><h1>Strategy workspace</h1><p>Configure a study, check the evidence, and run a reproducible backtest.</p></div><span id="config-state" class="badge amber">Illustrative settings</span></div>
+      <section class="card config-toolbar" aria-label="Configuration management">
+        <div class="field grow"><label for="config-select">Configuration</label><select id="config-select"></select></div>
+        <button id="load-config" class="button secondary">Load</button><div class="toolbar-divider"></div>
+        <div class="field grow"><label for="config-name">Save as a new version</label><input id="config-name" value="My volatility study" maxlength="80"></div>
+        <button id="save-config" class="button secondary">Save version</button>
+      </section>
+      <div class="workspace-grid">
+        <div>
+          <section class="card"><div class="card-heading"><div><span class="step">01</span><h2>Study setup</h2></div><span class="badge neutral">One strategy · one account</span></div>
+            <div class="form-grid">
+              <div class="field"><label for="strategy">Strategy</label><select id="strategy" data-path="strategy"><option value="volatility">Volatility thresholds</option><option value="buy_hold">Buy and hold basket</option></select></div>
+              <div class="field"><label for="signal">Signal index</label><select id="signal" data-path="signal"><option value="VIX">VIX · S&amp;P 500 volatility</option><option value="VXN">VXN · Nasdaq-100 volatility</option><option value="max(VIX,VXN)">Maximum of VIX and VXN levels</option></select></div>
+              <div class="field"><label for="start">Start date <span>inclusive</span></label><input type="date" id="start" data-path="start"></div>
+              <div class="field"><label for="end">End date <span>inclusive</span></label><input type="date" id="end" data-path="end"></div>
+              <div class="field"><label for="capital">Initial capital <span>USD</span></label><input type="number" id="capital" min="1" step="1000" data-path="initial_cash_usd"></div>
+              <div class="field"><label for="initial">Initial exposure <span>% of account</span></label><input type="number" id="initial" min="0" max="100" step="1" data-path="initial_exposure" data-scale="100"></div>
+            </div>
+            <div class="allocation"><div><label for="spy-weight">ETF basket allocation</label><span class="quiet">Within invested exposure</span></div><div class="allocation-labels"><strong id="spy-label">SPY 50%</strong><strong id="qqq-label">QQQ 50%</strong></div><input type="range" id="spy-weight" min="0" max="100" step="1" value="50" aria-label="SPY weight as a percentage of the ETF basket"><div class="allocation-caption"><span>SPY · S&amp;P 500</span><span>QQQ · Nasdaq-100</span></div></div>
+          </section>
+          <section class="card" id="volatility-settings"><div class="card-heading"><div><span class="step">02</span><h2>Exposure rules</h2></div><span class="badge amber">Illustrative</span></div>
+            <p class="card-intro">Increase exposure at elevated index levels. Each stage fires once per cycle in the default setup.</p>
+            <div class="stage-head"><span>Stage</span><span>Index level</span><span>Exposure (%)</span><span></span></div><div id="stage-list"></div><button id="add-stage" class="text-button">+ Add a stage</button>
+            <div class="form-grid divided">
+              <div class="field"><label for="exit-level">Low-volatility exit level</label><input type="number" id="exit-level" min="0.1" step="0.1" data-path="parameters.exit_level"></div>
+              <div class="field"><label for="exit-days">Consecutive low sessions</label><input type="number" id="exit-days" min="1" step="1" data-path="parameters.exit_days"></div>
+              <div class="field"><label for="baseline">Baseline exposure <span>%</span></label><input type="number" id="baseline" min="0" max="100" data-path="parameters.baseline" data-scale="100"></div>
+              <div class="field"><label for="reduction">Reduce excess exposure by <span>%</span></label><input type="number" id="reduction" min="1" max="100" data-path="parameters.reduction" data-scale="100"></div>
+              <div class="field"><label for="trigger">Threshold trigger</label><select id="trigger" data-path="parameters.trigger"><option value="level">At or above level</option><option value="crossing">Crossing from below</option></select></div>
+              <div class="field"><label for="sizing">Exposure sizing</label><select id="sizing" data-path="parameters.sizing"><option value="target">Target exposure</option><option value="incremental">Incremental purchases</option></select></div>
+              <div class="field"><label for="jump">Jump across stages</label><select id="jump" data-path="parameters.jump"><option value="highest">Consume all reached stages</option><option value="one">Consume lowest eligible stage</option></select></div>
+              <div class="field"><label for="reset">Stage re-entry</label><select id="reset" data-path="parameters.reset"><option value="exit">Reset on low-volatility exit</option><option value="below_stage">Reset below each stage</option></select></div>
+              <div class="field"><label for="cooldown">Entry cooldown <span>sessions</span></label><input type="number" id="cooldown" min="0" step="1" data-path="parameters.cooldown_days"></div>
+              <div class="field"><label for="warmup">Warm-up <span>sessions</span></label><input type="number" id="warmup" min="1" step="1" data-path="warmup_sessions"></div>
+            </div>
+          </section>
+          <section class="card"><div class="card-heading"><div><span class="step">03</span><h2>Execution assumptions</h2></div></div>
+            <div class="form-grid">
+              <div class="field"><label for="delay">Execution delay <span>sessions</span></label><input type="number" id="delay" min="1" step="1" data-path="execution.delay_sessions"></div>
+              <div class="field"><label for="price">Execution price</label><select id="price" data-path="execution.price"><option value="open">Session open</option><option value="close">Session close</option></select></div>
+              <div class="field"><label for="commission">Commission per order <span>USD</span></label><input type="number" id="commission" min="0" step="0.01" data-path="execution.commission_usd"></div>
+              <div class="field"><label for="slippage">Slippage <span>bps per side</span></label><input type="number" id="slippage" min="0" step="0.5" data-path="execution.slippage_bps"></div>
+              <div class="field"><label for="spread">Full spread <span>bps</span></label><input type="number" id="spread" min="0" step="0.5" data-path="execution.spread_bps"></div>
+              <div class="field"><label for="settlement">Sale settlement <span>sessions</span></label><input type="number" id="settlement" min="3" step="1" data-path="execution.settlement_sessions"></div>
+              <div class="field"><label for="minimum">Minimum trade <span>USD</span></label><input type="number" id="minimum" min="0" step="1" data-path="execution.minimum_trade_usd"></div>
+              <div class="field"><label for="cash-rate">Cash interest <span>annual %</span></label><input type="number" id="cash-rate" min="0" step="0.1" data-path="execution.cash_rate_annual" data-scale="100"></div>
+            </div><label class="check"><input type="checkbox" id="fractional" data-path="execution.fractional"> Allow fractional shares in the simulation</label>
+            <p class="footnote">Distributions accrue as unspendable receivables. Maximum one adjustment per session. Final holdings remain marked to market.</p>
+          </section>
+          <details class="card advanced"><summary>Advanced configuration · complete JSON</summary><p class="quiet">Use this to edit benchmarks, snapshot pins, metric conventions, and notes. Apply edits before saving or running.</p><label class="sr-only" for="config-json">Complete strategy configuration JSON</label><textarea id="config-json" spellcheck="false" rows="16"></textarea><div class="button-row"><button id="apply-json" class="button secondary">Apply JSON</button><button id="discard-json" class="text-button">Discard JSON edits</button><span id="json-state" class="quiet"></span></div></details>
+        </div>
+        <aside class="workspace-aside">
+          <section class="card readiness"><div class="card-heading"><div><h2>Data readiness</h2></div><span id="readiness-badge" class="badge neutral">Checking</span></div><div id="readiness-list"></div><p class="footnote">Coverage and documented permission are separate checks. A run validates every required session.</p><button class="text-button" data-view="data">View data library →</button></section>
+          <section class="card"><p class="eyebrow">EFFECTIVE STRATEGY</p><p id="description" class="description">Loading configuration…</p><div id="config-error" class="notice error hidden" role="alert"></div></section>
+          <section class="card run-card"><h2>Run a study</h2><div class="field"><label for="action">Research workflow</label><select id="action"><option value="backtest">Single backtest + benchmarks</option><option value="validate">Validate data only</option><option value="compare">Compare volatility vs. buy and hold</option><option value="sweep">Parameter sweep</option><option value="evaluate">Preselected holdout evaluation</option><option value="optimize">Training selection + holdout</option><option value="walk-forward">Walk-forward evaluation</option><option value="robustness">Robustness analysis</option></select></div><p id="action-help" class="quiet"></p><details id="spec-details" class="hidden"><summary>Experiment specification</summary><label class="sr-only" for="experiment-json">Experiment specification JSON</label><textarea id="experiment-json" spellcheck="false" rows="12"></textarea></details><button id="run-study" class="button primary full">Run study <span aria-hidden="true">→</span></button><p class="footnote">Uses the configuration above. Missing data or unsupported assumptions produce a validation report.</p></section>
+        </aside>
+      </div>
+    </section>
+    <section id="view-data" class="view hidden"><div class="page-heading"><div><p class="eyebrow">KNOW YOUR INPUTS</p><h1>Data library</h1><p>Inspect local snapshots and the evidence required for your research.</p></div><button id="refresh-data" class="button secondary">Refresh status</button></div><div id="data-cards" class="data-grid"></div><section class="card"><h2>Using your data</h2><p>Data acquisition and imports use the command line. This page inspects local files and does not contact data providers.</p><p>Current provider terms do not establish every required download and storage permission. The platform refuses affected research until actual source permission is documented or appropriately authorized data is imported.</p><div class="command"><code>python -m quanttrade status ALL</code><code>python -m quanttrade import-data SPY --csv YOUR_FILE.csv --metadata SOURCE.json</code></div><p class="footnote">See docs/SOURCES.md for findings, CSV format and evidence requirements. Do not invent a permission declaration.</p></section></section>
+    <section id="view-results" class="view hidden"><div class="page-heading"><div><p class="eyebrow">FROM SIGNALS TO EVIDENCE</p><h1>Research results</h1><p>Inspect results, compare benchmarks, and trace each decision.</p></div><button id="refresh-history" class="button secondary">Refresh history</button></div><div class="results-layout"><aside class="card history-card"><h2>Saved studies</h2><div class="field"><label class="sr-only" for="history-filter">Filter studies</label><input id="history-filter" placeholder="Filter studies…" type="search"></div><div id="history-list"></div></aside><div id="result-panel"><div class="card empty-state"><div class="empty-symbol">⌁</div><h2>Select a study</h2><p>Your saved runs and validation reports appear here. Start with the strategy workspace to create a new study.</p><button class="button secondary" data-view="workspace">Go to workspace</button></div></div></div></section>
+    <section id="job-panel" class="job-panel hidden" aria-live="polite"><div class="job-heading"><span id="job-status" class="badge neutral">Running</span><strong id="job-title">Local research</strong><button id="dismiss-job" class="text-button hidden" aria-label="Dismiss job status">Close</button></div><div id="job-message"></div><details id="job-log-details" class="hidden"><summary>Progress log</summary><pre id="job-log"></pre></details></section>
+    <footer><span>Quant Trade · Local research studio</span><span id="project-path"></span></footer>
+  </main>
+</body>
+</html>

@@ -91,6 +91,13 @@ def load(path):
 
 def describe(c):
     p, e = c["parameters"], c["execution"]
+    if c["strategy"] == "buy_hold":
+        return (f"{'ILLUSTRATIVE. ' if c['illustrative'] else ''}Buy and hold basket {c['assets']} funded from "
+                f"${c['initial_cash_usd']:,.2f}. Request 100% exposure at the first session's {e['price']} "
+                f"as a precommitted initial allocation, subject to cash, fees and share rounding. "
+                f"No subsequent rebalancing or volatility-signal decisions. "
+                f"Commission=${e['commission_usd']}, slippage={e['slippage_bps']} bps, full spread={e['spread_bps']} bps; "
+                "distribution entitlements remain unspendable receivables. Final holdings remain marked to market.")
     return (f"{'ILLUSTRATIVE. ' if c['illustrative'] else ''}{c['strategy']} on {c['signal']} daily completed closes; "
             f"{p['trigger']} triggers at index levels {p['thresholds']}, {p['sizing']} exposure fractions {p['targets']}; "
             f"jump={p['jump']}, reset={p['reset']}. After {p['exit_days']} consecutive sessions below {p['exit_level']}, "

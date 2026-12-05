@@ -1,0 +1,178 @@
+"""HTTP UI integration tests; market fixtures here are synthetic software tests."""
+from copy import deepcopy
+from http.client import HTTPConnection
+from pathlib import Path
+import json
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+from quanttrade.config import DEFAULT
+from quanttrade.config import describe
+from quanttrade.webserver import create_server, identifier
+from test_workflows import install_fixture
+from quanttrade.__main__ import main
+
+
+class WebServerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.server = create_server(self.root, port=0)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.port = self.server.server_address[1]
+        self.studio = self.server.studio
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+        self.temp.cleanup()
+
+    def request(self, path="/", body=None, headers=None, raw=None):
+        connection = HTTPConnection("127.0.0.1", self.port, timeout=20)
+        default = {}
+        if body is not None or raw is not None:
+            default.update({"Content-Type": "application/json", "X-Quanttrade-Token": self.studio.token})
+        default.update(headers or {})
+        connection.request("POST" if body is not None or raw is not None else "GET", path,
+                           body=json.dumps(body).encode() if raw is None and body is not None else raw,
+                           headers=default)
+        response = connection.getresponse()
+        status, result, response_headers = response.status, response.read(), dict(response.getheaders())
+        connection.close()
+        if "application/json" in response_headers.get("Content-Type", ""):
+            result = json.loads(result)
+        return status, result, response_headers
+
+    def job(self, action, configuration, specification=None):
+        finished = threading.Event()
+        original = self.studio._work
+        def work(*args):
+            try:
+                original(*args)
+            finally:
+                finished.set()
+        body = {"action": action, "configuration": configuration}
+        if specification is not None:
+            body["specification"] = specification
+        with patch.object(self.studio, "_work", side_effect=work):
+            status, job, _ = self.request("/api/jobs", body)
+            self.assertEqual(status, 202, job)
+            self.assertTrue(finished.wait(25), "local job did not finish")
+        return self.request("/api/job?id=" + job["id"])[1]
+
+    def test_static_assets_bootstrap_and_csrf(self):
+        status, html, headers = self.request()
+        self.assertEqual(status, 200)
+        self.assertIn(self.studio.token.encode(), html)
+        self.assertNotIn(b"__API_TOKEN__", html)
+        self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
+        for path in ("/app.js", "/style.css"):
+            self.assertEqual(self.request(path)[0], 200)
+        status, data, _ = self.request("/api/bootstrap")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(data["data"]), 4)
+        self.assertEqual(len(data["configurations"]), 2)
+        self.assertEqual(self.request("/api/describe", DEFAULT, {"X-Quanttrade-Token": "bad"})[0], 403)
+        self.assertEqual(self.request("/api/describe", DEFAULT, {"Origin": "https://example.com"})[0], 403)
+        self.assertEqual(self.request(headers={"Host": "example.com"})[0], 403)
+
+    def test_config_versions_and_malformed_requests(self):
+        for title in ("First saved version", "../safe title, not a path"):
+            status, item, _ = self.request("/api/configurations", {"title": title, "configuration": DEFAULT})
+            self.assertEqual(status, 201)
+            self.assertEqual(item["title"], title)
+        self.assertEqual(len(list((self.root / "workspace/configs").glob("*.json"))), 2)
+        self.assertEqual(len(self.studio.configurations()), 4)
+        for raw in (b"[]", b"null", b"{bad"):
+            self.assertEqual(self.request("/api/configurations", raw=raw)[0], 400)
+        invalid = deepcopy(DEFAULT)
+        invalid["initial_exposure"] = 2
+        self.assertEqual(self.request("/api/describe", invalid)[0], 400)
+
+    def test_real_http_backtest_and_artifacts(self):
+        config = install_fixture(self.root / "data")
+        job = self.job("backtest", config)
+        self.assertEqual(job["status"], "completed", job)
+        status, result, _ = self.request("/api/result?id=" + job["result_id"])
+        self.assertEqual(status, 200)
+        self.assertEqual(len(result["content"]["portfolios"]), 3)
+        status, content, headers = self.request("/api/artifact?id=" + job["result_id"] + "&file=volatility-fills.csv")
+        self.assertEqual(status, 200)
+        self.assertIn("attachment", headers["Content-Disposition"])
+        self.assertIn(b"signal_date", content)
+        history = self.request("/api/history")[1]
+        self.assertEqual(history[0]["kind"], "daily")
+        self.assertFalse(history[0]["diagnostic"])
+
+    def test_validation_refusal_keeps_errors_without_performance(self):
+        job = self.job("backtest", DEFAULT)
+        self.assertEqual(job["status"], "refused")
+        result = self.request("/api/result?id=" + job["result_id"])[1]
+        self.assertFalse(result["content"]["passed"])
+        self.assertNotIn("portfolios", result["content"])
+        self.assertTrue(result["content"]["errors"])
+
+    def test_single_job_at_a_time_and_persistent_failure(self):
+        entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+        def delayed(*args):
+            entered.set()
+            release.wait(15)
+            raise ValueError("deliberate software-test failure")
+        original = self.studio._work
+        def work(*args):
+            try:
+                original(*args)
+            finally:
+                finished.set()
+        try:
+            with patch("quanttrade.webserver.prepare", side_effect=delayed), patch.object(self.studio, "_work", side_effect=work):
+                body = {"action": "validate", "configuration": DEFAULT}
+                status, first, _ = self.request("/api/jobs", body)
+                self.assertEqual(status, 202)
+                self.assertTrue(entered.wait(5))
+                self.assertEqual(self.request("/api/jobs", body)[0], 409)
+                release.set()
+                self.assertTrue(finished.wait(10))
+            job = self.request("/api/job?id=" + first["id"])[1]
+            self.assertEqual(job["status"], "failed")
+            self.assertIsNone(self.studio.active)
+            self.assertEqual(self.request("/api/history")[1][0]["status"], "failed")
+        finally:
+            release.set()
+
+    def test_result_traversal_and_diagnostic_label(self):
+        folder = self.root / "outputs/diagnostic"
+        folder.mkdir(parents=True)
+        (folder / "validation.json").write_text('{"passed":true}')
+        (folder / "report.html").write_text("<html><body>Development diagnostic</body></html>")
+        (folder / "DATA-PERMISSION-NOT-CLEARED.txt").write_text("diagnostic")
+        key = identifier(Path("diagnostic"))
+        self.assertTrue(self.request("/api/result?id=" + key)[1]["diagnostic"])
+        status, html, _ = self.request("/api/artifact?id=" + key + "&file=report.html")
+        self.assertEqual(status, 200)
+        self.assertIn(b"not an accepted historical research result", html)
+        self.assertEqual(self.request("/api/result?id=" + identifier(Path("../outside")))[0], 400)
+        self.assertEqual(self.request("/api/artifact?id=" + key + "&file=../secret.json")[0], 400)
+
+    def test_invalid_research_specification_rejected(self):
+        self.assertEqual(self.request("/api/jobs", {"action": "sweep", "configuration": DEFAULT, "specification": []})[0], 400)
+        self.assertEqual(self.request("/api/jobs", {"action": "robustness", "configuration": DEFAULT, "specification": {}})[0], 400)
+
+    def test_cli_serve_wiring(self):
+        with patch("quanttrade.webserver.serve") as serve:
+            self.assertEqual(main(["serve", "--project-dir", str(self.root), "--port", "8766"]), 0)
+            self.assertEqual(serve.call_args.args[0], self.root)
+            self.assertEqual(serve.call_args.args[1], self.root / "data")
+            self.assertEqual(serve.call_args.args[-1], 8766)
+
+    def test_buy_hold_description_matches_execution(self):
+        config = deepcopy(DEFAULT)
+        config["strategy"] = "buy_hold"
+        description = describe(config)
+        self.assertIn("100% exposure", description)
+        self.assertIn("No subsequent rebalancing", description)
+        self.assertNotIn("triggers at", description)

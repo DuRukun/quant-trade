@@ -1,6 +1,5 @@
 {
   "accepted_real_data_end_to_end": false,
-  "committed": false,
   "date": "2026-12-05",
   "installation": {
     "editable_install_and_console_entrypoint": "passed",
@@ -11,8 +10,8 @@
   "tested_runtime": "Windows / Python 3.12.7",
   "unit_and_integration_tests": {
     "command": "python -m unittest discover -s tests -v",
-    "count": 30,
-    "result": "passed in original Python environment and isolated .venv"
+    "count": 39,
+    "result": "passed; 39 tests including HTTP integration"
   },
   "verified_behaviors": [
     "next-session execution and future-data isolation",
@@ -22,5 +21,15 @@
     "threshold and cooldown state",
     "identical replay hashes",
     "benchmarks, sweeps, comparison, robustness, chronological and walk-forward workflows"
-  ]
+  ],
+  "version_control": "Source committed and pushed; consult Git history for commit IDs.",
+  "web_ui": {
+    "backend_suite": "passed",
+    "browser_qa": "passed in headless Microsoft Edge at desktop and 390px mobile width",
+    "javascript_errors": 0,
+    "source_and_ui_push": "see Git history; local data/results/workspace are excluded",
+    "tests": 39,
+    "version": "0.3.0",
+    "wheel_assets": "verified"
+  }
 }
