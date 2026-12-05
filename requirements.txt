@@ -1,0 +1,4 @@
+yfinance==0.2.66
+exchange-calendars==4.11.3
+tzdata==2025.2
+packaging==25.0

@@ -1,0 +1,92 @@
+# Quant Trade
+
+Local daily ETF research for Windows and Python. The working example allocates **50% SPY / 50% QQQ** within its invested exposure, as selected by the user. Exposure amounts, volatility rules, costs and research windows are illustrative.
+
+Implemented: versioned local data/imports, run-specific validation, pure configurable volatility strategy, cash-account simulation, SPY/QQQ buy-and-hold benchmarks, HTML/JSON/CSV reports, parameter sweeps, chronological holdout selection, independent-account walk-forward, robustness and deterministic replay. There are no broker clients or live execution services.
+
+**Acceptance is still blocked by data permissions.** Technical downloads and development diagnostics succeeded, but current official provider terms do not establish the required automated-download/normalized-storage rights. The current workflow refuses affected runs until actual permission is documented or authorized local data is imported. This is not a completed, verified permanently-free historical-data solution. See [source investigation](docs/SOURCES.md) and [acceptance status](docs/ACCEPTANCE.md).
+
+## Windows setup
+
+Python 3.12 is recommended and was tested on Windows with 3.12.7. The code requires Python 3.10+, but the exact dependency lock targets 3.12; compatibility of that lock with earlier versions is not promised. No account, payment, cloud, or LLM is needed for software operation. Data rights are separate.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.lock.txt
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -m quanttrade --help
+```
+
+Activation is optional. `python -m quanttrade` below assumes the intended environment's Python. An editable installation is optional: `python -m pip install --no-deps -e .` after dependencies are installed. The installed command is `quanttrade`.
+
+## Data workflow
+
+```powershell
+python -m quanttrade status ALL
+python -m quanttrade download ALL
+python -m quanttrade update VIX
+python -m quanttrade import-data SPY --csv path\to\spy.csv --metadata path\to\source.json
+```
+
+Downloads require documented source authorization; see [SOURCES.md](docs/SOURCES.md). `download` uses a checksum-verified snapshot retrieved in the preceding 24 hours; `update` explicitly fetches a fresh full provider file. No automatic retries, parallel download bursts, API-key requirements or rate-limit bypasses are used. No provider quotas or continued availability are guaranteed. Incremental refresh currently means retaining versioned full-file snapshots, not ranged network requests. Raw and normalized records remain separate under ignored `data/`; latest manifests are pointers, while individual data snapshots remain immutable. Keep authorized snapshots to reproduce a run offline. Do not publish vendor data with the code.
+
+`status` shows coverage, latest observation and an update reminder after seven calendar days; that reminder is not a missing-data test. Old data can pass validation for a fully covered historical interval. `--data-dir PATH` must precede the subcommand.
+
+Import CSV headers, in order:
+
+```text
+date,open,high,low,close,volume,dividend,split,capital_gain
+```
+
+Dates use `YYYY-MM-DD`; prices must be unadjusted USD prices, dividends/capital gains USD per share on the ex-date, splits a new/old share ratio (zero when no event), and volume nonnegative shares. Populate explicit zeros only when the source establishes no action. Do not invent missing corporate actions or turn an adjusted series into alleged raw prices. For index signals use index levels and zero nonapplicable volume/actions. Metadata format is described in [SOURCES.md](docs/SOURCES.md). Selected instruments are limited to the SPY/QQQ identity catalog. Delisted/merged instruments and unsupported cash-in-lieu events are refused.
+
+## Run and research commands
+
+Run validation and reports only after authorized data covers the explicit interval and warm-up. Outputs require new paths; existing artifacts are preserved.
+
+```powershell
+python -m quanttrade init-config my-strategy.json
+python -m quanttrade describe --config examples/daily.json
+python -m quanttrade validate --config examples/daily.json --output outputs/validation.json
+python -m quanttrade backtest --config examples/daily.json --output outputs/run-01
+python -m quanttrade compare --configs examples/daily.json examples/buy-hold-basket.json --output outputs/comparison-01
+python -m quanttrade sweep --config examples/daily.json --spec examples/sweep.json --output outputs/sweep-01
+python -m quanttrade evaluate --config examples/daily.json --spec examples/evaluate.json --output outputs/evaluation-01
+python -m quanttrade optimize --config examples/daily.json --spec examples/holdout.json --output outputs/holdout-01
+python -m quanttrade walk-forward --config examples/daily.json --spec examples/walk-forward.json --output outputs/walk-forward-01
+python -m quanttrade robustness --config examples/daily.json --spec examples/robustness.json --output outputs/robustness-01
+python -m quanttrade report --run outputs/run-01 --output outputs/run-01/regenerated.html
+python -m quanttrade replay --run outputs/run-01 --output outputs/replay-01
+```
+
+Exit codes: **0** completed command, **1** configuration/provider/file error, **2** CLI usage error, **3** run validation refused. A refused run writes an actionable `validation.json`, without silently dropping symbols, shortening the interval, interpolating prices or carrying signals forward. An existing output path is never deliberately overwritten by a run. No environment has an implicit default data-access grant.
+
+`backtest` produces the strategy and both mandatory benchmarks, funded with the same capital and using the same costs, dates, cash/distribution assumptions. Starting capital is all settled cash; initial exposure is a precommitted first-session allocation. Reports include equity, drawdown, exposure and cash curves, annual returns, risk/return metrics, ledgers, distributions, fees, unfilled attempts and signal-state decision records. Report HTML is local and needs no internet or third-party JavaScript. Return ratios are fractions. Cash-allocation curves include receivables and unsettled proceeds, with each component separate in the ledger.
+
+## Strategy and accounting assumptions
+
+Schema version 1 is the explicit JSON example in [examples/daily.json](examples/daily.json), validated by `quanttrade/config.py`; unknown keys are rejected. `describe` generates the plain-English description from the effective configuration. Units appear in key names or are described below.
+
+- Completed daily **VIX** levels 30/45/60 request target exposure 25%/50%/75%. Signal choices are VIX, VXN or the maximum of both levels (not normalized scores). The latter requires complete aligned observations for both. Levels are index points, never percentage changes.
+- The example uses level-at-or-above triggers, highest-stage jumps, and one trigger per stage per exit cycle. A jump consumes all reached stages in one adjustment. Crossing mode instead requires a preceding level strictly below a threshold. Warm-up seeds the previous level and low-day counter without trading or consuming stages. First-day level mode can trigger an already-high level; crossing mode requires the warm-up crossing.
+- Five consecutive equity trading sessions strictly below 20 request a full reduction to zero baseline. A level at or above 20 resets the low counter; missing required data refuses the run. Partial `reduction` is a fraction of excess target exposure above baseline and may repeat after another complete low-day block. `cooldown_days` blocks entries for that many subsequent observations. `reset=below_stage` explicitly permits stage reuse after a decline below it; default reset is on exit.
+- `sizing=target` uses `targets` as exposure fractions; `incremental` instead adds the triggered fractions, capped at 100%. `jump=one` consumes the lowest eligible stage per observation: level mode may consume the next stage on a later still-elevated day, while crossing mode needs another genuine crossing. These are deliberately different behavior settings.
+- Decisions are placed after the completed signal date, assuming the index close is known by **23:59:59 America/New_York**. Historical publication latency is not established. Default execution is at the next equity-session open; slower next-session close or additional-session delays are available for robustness. Daily close logic does not reproduce intraday threshold timing. XNYS sessions supply equity holidays, DST and shortened-session clocks, also used for the QQQ cash-equity schedule.
+- The basket is rebalanced only when a target intent executes, with a maximum of one adjustment per session. Whole shares are the default. Alphabetical sales then purchases make cash-constrained basket allocation deterministic. Skipped/partial fills are logged; consumed stages are not automatically retried when cash later settles. Actual exposure may differ from the target because of prices, costs and cash constraints.
+- Default modeled costs are zero commission, 5 bps slippage plus half of a 2 bps full spread per side, a $1 minimum order notional and zero cash interest. Historical daily bars do not verify spreads. Interest is a configurable annual effective constant, accrued on previously settled cash with ACT/365 calendar-day fractions. No taxes or external cash flows are modeled.
+- Sales fund future purchases only after a conservative fixed **three equity sessions**; this is not a date-varying recreation of historical US settlement rules. Dividend/capital-gain entitlements accrue on the ex-date to holdings from before that session's trades. They remain **unspendable receivables through the run**, because payment dates are absent. NAV includes them once; adjusted closes are not traded or used to add returns. This is a conservative capital-availability model, not a dividend-reinvestment benchmark.
+- Raw-price imports can apply forward splits to share counts. The Yahoo adapter cannot establish unadjusted historical prices before/through its final split and refuses such intervals. Reverse/noninteger splits with whole-share rules are refused because cash-in-lieu proceeds are unsupported. No forced end liquidation occurs.
+
+## Research integrity and reproducibility
+
+Example research protocols are predeclared demonstrations, not inferred optimal investment rules. Sweeps enumerate a deterministic strategy-only grid (at most 500 trials). `evaluate` uses a single preselected configuration. `optimize` maximizes a declared training-only objective, breaks ties by trial ID, freezes parameters, and evaluates once on the following holdout. Costs/assets cannot be selected through the optimization grid. Robustness scenarios explicitly vary costs, nearby parameters, execution timing and subperiods without choosing a winner. Comparison commands require identical intervals, funding, cost and metric conventions.
+
+Walk-forward uses ordered nonoverlapping test intervals and **fresh accounts per fold**, with reset stages/orders and indicator-only warm-up. Training windows may overlap previous test windows, as in ordinary rolling research. Fold results are separate; there is no stitched equity curve or implied continuously funded portfolio. A continuous-account implementation is future work. Evidence minima and experiment counts are logged; insufficient windows remain insufficient. Minimum event counts are a demonstration convention, not statistical confidence. Sensitivity tables/plots are exploratory and multiple testing can overfit. Counts are scoped to the current workflow, not every experiment the user may have conducted elsewhere.
+
+Each run saves effective config with pinned snapshot IDs, data manifests, code/dependency/runtime versions, source hashes and a copy of the source, deterministic result hash, and complete machine-readable portfolios. There is no randomness. `replay` requires matching code, Python, dependencies and retained snapshot manifests; changed versions require the archived source/environment, not an unannounced substitution. Offline reproduction also requires retaining the permitted raw/normalized snapshots, authorization evidence, and dependency wheels or an installed environment. See the [dependency license inventory](docs/DEPENDENCIES.json).
+
+## What to review
+
+Read [your verification checklist](docs/VERIFY.md) for the decisions you need to make. No routine engineering approval is required. Data permissions and the investment settings still need an explicit resolution before treating these examples as approved research specifications.
+
+Roadmap: establish a source with confirmed free-use and offline-storage rights; independently cross-check actions and prices; add reliable payment-date data and continuous-account walk-forward; extend identity/lifecycle evidence; only then evaluate intraday sources. Intraday observations, broker connectivity and IBKR are not implemented.

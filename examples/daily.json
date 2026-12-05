@@ -1,0 +1,60 @@
+{
+  "assets": {
+    "QQQ": 0.5,
+    "SPY": 0.5
+  },
+  "benchmarks": [
+    "SPY",
+    "QQQ"
+  ],
+  "end": "2025-12-31",
+  "execution": {
+    "cash_rate_annual": 0.0,
+    "commission_usd": 0.0,
+    "delay_sessions": 1,
+    "distributions": "receivable_only",
+    "fractional": false,
+    "minimum_trade_usd": 1.0,
+    "price": "open",
+    "settlement_sessions": 3,
+    "slippage_bps": 5.0,
+    "spread_bps": 2.0
+  },
+  "illustrative": true,
+  "initial_cash_usd": 100000,
+  "initial_exposure": 0.0,
+  "max_adjustments_per_session": 1,
+  "metrics": {
+    "annualization_sessions": 252,
+    "reference_return_annual": 0.0
+  },
+  "missing_signal": "refuse",
+  "notes": "Illustrative research settings; not user-approved investment rules.",
+  "parameters": {
+    "baseline": 0.0,
+    "cooldown_days": 0,
+    "exit_days": 5,
+    "exit_level": 20,
+    "jump": "highest",
+    "reduction": 1.0,
+    "reset": "exit",
+    "sizing": "target",
+    "targets": [
+      0.25,
+      0.5,
+      0.75
+    ],
+    "thresholds": [
+      30,
+      45,
+      60
+    ],
+    "trigger": "level"
+  },
+  "schema_version": 1,
+  "signal": "VIX",
+  "snapshot_ids": {},
+  "start": "2005-01-03",
+  "strategy": "volatility",
+  "warmup_sessions": 20
+}

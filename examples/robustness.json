@@ -1,0 +1,71 @@
+[
+  {
+    "category": "costs",
+    "changes": {
+      "execution.slippage_bps": 0,
+      "execution.spread_bps": 0
+    },
+    "name": "zero_cost"
+  },
+  {
+    "category": "costs",
+    "changes": {
+      "execution.commission_usd": 1,
+      "execution.slippage_bps": 20,
+      "execution.spread_bps": 10
+    },
+    "name": "higher_cost"
+  },
+  {
+    "category": "parameters",
+    "changes": {
+      "parameters.thresholds": [
+        28,
+        43,
+        58
+      ]
+    },
+    "name": "nearby_lower"
+  },
+  {
+    "category": "parameters",
+    "changes": {
+      "parameters.thresholds": [
+        32,
+        47,
+        62
+      ]
+    },
+    "name": "nearby_higher"
+  },
+  {
+    "category": "timing",
+    "changes": {
+      "execution.delay_sessions": 2
+    },
+    "name": "extra_session_delay"
+  },
+  {
+    "category": "timing",
+    "changes": {
+      "execution.price": "close"
+    },
+    "name": "next_session_close"
+  },
+  {
+    "category": "subperiod",
+    "changes": {
+      "end": "2009-12-31",
+      "start": "2007-01-01"
+    },
+    "name": "financial_crisis"
+  },
+  {
+    "category": "subperiod",
+    "changes": {
+      "end": "2022-12-31",
+      "start": "2020-01-01"
+    },
+    "name": "pandemic_inflation"
+  }
+]

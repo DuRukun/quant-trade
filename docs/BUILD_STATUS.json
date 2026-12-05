@@ -1,0 +1,26 @@
+{
+  "accepted_real_data_end_to_end": false,
+  "committed": false,
+  "date": "2026-12-05",
+  "installation": {
+    "editable_install_and_console_entrypoint": "passed",
+    "pinned_virtual_environment": "passed",
+    "pip_check": "passed"
+  },
+  "real_data_status": "technical diagnostics only; accepted research blocked by provider permissions",
+  "tested_runtime": "Windows / Python 3.12.7",
+  "unit_and_integration_tests": {
+    "command": "python -m unittest discover -s tests -v",
+    "count": 30,
+    "result": "passed in original Python environment and isolated .venv"
+  },
+  "verified_behaviors": [
+    "next-session execution and future-data isolation",
+    "dividend and split accounting",
+    "settlement and cash constraints",
+    "missing-data and lifecycle refusal",
+    "threshold and cooldown state",
+    "identical replay hashes",
+    "benchmarks, sweeps, comparison, robustness, chronological and walk-forward workflows"
+  ]
+}
