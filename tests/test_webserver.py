@@ -6,11 +6,13 @@ import json
 import tempfile
 import threading
 import unittest
+import io
+import errno
 from unittest.mock import patch
 
 from quanttrade.config import DEFAULT
 from quanttrade.config import describe
-from quanttrade.webserver import create_server, identifier
+from quanttrade.webserver import create_server, identifier, serve
 from test_workflows import install_fixture, remove_fixture_authorizations
 from quanttrade.__main__ import main
 
@@ -76,6 +78,8 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(len(data["data"]), 4)
         self.assertEqual(len(data["configurations"]), 2)
+        self.assertEqual(data["api_version"], 2)
+        self.assertEqual(self.request("/api/health")[1]["project"], str(self.root))
         self.assertEqual(self.request("/api/describe", DEFAULT, {"X-Quanttrade-Token": "bad"})[0], 403)
         self.assertEqual(self.request("/api/describe", DEFAULT, {"Origin": "https://example.com"})[0], 403)
         self.assertEqual(self.request(headers={"Host": "example.com"})[0], 403)
@@ -192,3 +196,76 @@ class WebServerTests(unittest.TestCase):
         self.assertIn("100% exposure", description)
         self.assertIn("No subsequent rebalancing", description)
         self.assertNotIn("triggers at", description)
+
+    def make_study(self, name):
+        folder = self.root / "outputs" / name
+        folder.mkdir(parents=True)
+        (folder / "validation.json").write_text('{"passed":false,"errors":["software test"],"warnings":[]}')
+        (folder / "ledger.csv").write_text("fixture-only\n")
+        return identifier(Path(name)), folder
+
+    def test_delete_to_trash_and_restore_preserve_files(self):
+        key, folder = self.make_study("refused-study")
+        untouched = self.root / "data/provider.csv"
+        untouched.parent.mkdir()
+        untouched.write_text("market-data-must-not-change")
+        original = (folder / "ledger.csv").read_bytes()
+        status, result, _ = self.request("/api/studies/trash", {"ids": [key]})
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["count"], 1)
+        self.assertFalse(folder.exists())
+        self.assertEqual(self.request("/api/history")[1], [])
+        trash = self.request("/api/trash")[1]
+        self.assertEqual(len(trash), 1)
+        status, restored, _ = self.request("/api/studies/restore", {"trash_id": trash[0]["trash_id"]})
+        self.assertEqual(status, 200, restored)
+        self.assertEqual((folder / "ledger.csv").read_bytes(), original)
+        self.assertEqual(untouched.read_text(), "market-data-must-not-change")
+        self.assertEqual(self.request("/api/trash")[1], [])
+        self.assertEqual(len(self.request("/api/history")[1]), 1)
+
+    def test_nested_deletion_groups_children_and_root_is_protected(self):
+        parent, folder = self.make_study("experiment")
+        child, _ = self.make_study("experiment/fold-01")
+        entries = self.request("/api/history")[1]
+        self.assertEqual(next(e for e in entries if e["id"] == child)["parent_id"], parent)
+        self.assertEqual(len(self.request("/api/result?id=" + parent)[1]["children"]), 1)
+        status, result, _ = self.request("/api/studies/trash", {"ids": [parent, child]})
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["count"], 1)
+        self.assertFalse(folder.exists())
+        self.request("/api/studies/restore", {"trash_id": result["moved"][0]["trash_id"]})
+        self.assertTrue((folder / "fold-01/validation.json").exists())
+        (self.root / "outputs/validation.json").write_text('{"passed":false}')
+        self.assertEqual(self.request("/api/studies/trash", {"ids": [identifier(Path("."))]})[0], 400)
+        self.assertTrue(folder.exists())
+
+    def test_trash_scope_active_job_and_restore_collision(self):
+        key, folder = self.make_study("kept-study")
+        self.assertEqual(self.request("/api/studies/trash", {"ids": [identifier(Path("../data"))]})[0], 400)
+        self.assertTrue(folder.exists())
+        self.studio.active = "software-test-active"
+        self.assertEqual(self.request("/api/studies/trash", {"ids": [key]})[0], 409)
+        self.studio.active = None
+        moved = self.request("/api/studies/trash", {"ids": [key]})[1]
+        folder.mkdir()
+        (folder / "new-file.txt").write_text("do-not-overwrite")
+        status, _, _ = self.request("/api/studies/restore", {"trash_id": moved["moved"][0]["trash_id"]})
+        self.assertEqual(status, 400)
+        self.assertEqual((folder / "new-file.txt").read_text(), "do-not-overwrite")
+        self.assertEqual(len(self.request("/api/trash")[1]), 1)
+
+    def test_automatic_start_reuses_matching_server(self):
+        response = io.BytesIO(json.dumps(self.studio.health()).encode())
+        with patch("quanttrade.webserver.urlopen", return_value=response), patch("quanttrade.webserver.create_server") as create:
+            serve(self.root)
+            create.assert_not_called()
+
+    def test_automatic_start_selects_available_port(self):
+        from unittest.mock import MagicMock
+        fake = MagicMock()
+        fake.server_address = ("127.0.0.1", 8766)
+        fake.serve_forever.side_effect = KeyboardInterrupt
+        with patch("quanttrade.webserver.urlopen", side_effect=OSError("no matching service")), patch("quanttrade.webserver.create_server", side_effect=[OSError(errno.EADDRINUSE, "in use"), fake]) as create:
+            serve(self.root)
+            self.assertEqual(create.call_args.args[-1], 8766)

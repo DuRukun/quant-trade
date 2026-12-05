@@ -36,10 +36,11 @@ def main(argv=None):
     p = commands.add_parser("describe")
     p.add_argument("--config", default="examples/daily.json")
     p = commands.add_parser("serve", help="start the local research web UI")
-    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--port", type=int, help="fixed port; otherwise reuse this version or select an available local port")
     p.add_argument("--project-dir", type=Path, default=Path.cwd())
     p.add_argument("--outputs-dir", type=Path)
     p.add_argument("--workspace-dir", type=Path)
+    p.add_argument("--open-browser", action="store_true", help="open the local UI in your default browser")
     for name in ("validate", "backtest", "diagnostic", "sweep", "optimize", "evaluate", "walk-forward", "robustness"):
         p = commands.add_parser(name)
         p.add_argument("--config", default="examples/daily.json")
@@ -58,12 +59,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == "serve":
-            if not 0 <= args.port <= 65535:
+            if args.port is not None and not 0 <= args.port <= 65535:
                 raise ValueError("port must be between 0 and 65535 (0 selects an available port)")
             from .webserver import serve
             project = args.project_dir.resolve()
             data = args.data_dir if args.data_dir.is_absolute() else project / args.data_dir
-            serve(project, data, args.outputs_dir, args.workspace_dir, args.port)
+            serve(project, data, args.outputs_dir, args.workspace_dir, args.port, open_browser=args.open_browser)
             return 0
         if args.command in ("download", "update", "status"):
             symbols = ["VIX", "VXN", "SPY", "QQQ"] if args.symbol == "ALL" else [args.symbol]

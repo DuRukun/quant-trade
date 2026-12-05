@@ -10,7 +10,8 @@ const money = (value) => Number.isFinite(value) ? new Intl.NumberFormat(undefine
 const get = (object, path) => path.split(".").reduce((o,k) => o[k], object);
 function set(object, path, value) { const keys=path.split("."); const last=keys.pop(); keys.reduce((o,k) => o[k],object)[last]=value; }
 const state = {configuration:null, configurations:[], data:[], history:[], specs:{}, valid:false, dirty:false,
-  jsonDirty:false, job:null, selected:null, chartField:"nav_usd", chartHidden:new Set(), result:null, descriptionRequest:0};
+  jsonDirty:false, job:null, selected:null, chartField:"nav_usd", chartHidden:new Set(), result:null, descriptionRequest:0,
+  checked:new Set(), trash:[], showTrash:false, backendCompatible:false, recommendedAction:false};
 let descriptionTimer;
 
 async function api(path, body) {
@@ -38,11 +39,13 @@ function view(name) {
 
 function buttons() {
   const busy=state.job?.status==="running";
-  $("#run-study").disabled=busy || !state.valid || state.jsonDirty;
-  $("#save-config").disabled=!state.valid || state.jsonDirty;
+  $("#run-study").disabled=!state.backendCompatible || busy || !state.valid || state.jsonDirty;
+  $("#save-config").disabled=!state.backendCompatible || !state.valid || state.jsonDirty;
   $("#run-study").innerHTML=busy ? "Study in progress…" : $("#action").value==="diagnostic" ? "Run diagnostic <span aria-hidden='true'>→</span>" : "Run study <span aria-hidden='true'>→</span>";
   $("#config-state").textContent=state.jsonDirty ? "Unapplied JSON edits" : state.dirty ? "Unsaved edits" : state.configuration?.illustrative ? "Illustrative settings" : "Research configuration";
   $("#json-state").textContent=state.jsonDirty ? "Apply or discard before running" : "In sync with the form";
+  $("#delete-selected").disabled=!state.backendCompatible || busy || !state.checked.size || state.showTrash;
+  $("#clear-refused").disabled=!state.backendCompatible || busy || !state.history.some(r=>r.status==="refused" && !r.parent_id && r.deletable);
 }
 
 function configurationOptions(selected="default") {
@@ -108,7 +111,7 @@ function readiness() {
     ready+=good ? 1 : 0;
     return `<div class="readiness-line"><span><span class="symbol-icon">${escape(symbol)}</span>${escape(symbol)}</span><span class="badge ${good?"green":"amber"}">${!item || item.status!=="stored"?"Needs data":good?"Stored · permission recorded":"Permission unresolved"}</span></div>`;
   }).join("");
-  const badge=$("#readiness-badge");badge.textContent=`${ready}/${required.length} ready for validation`;badge.className=`badge ${ready===required.length?"green":"amber"}`;
+  const badge=$("#readiness-badge");badge.textContent=`${ready}/${required.length} source permissions recorded`;badge.className=`badge ${ready===required.length?"green":"amber"}`;
 }
 
 function dataCards() {
@@ -125,6 +128,7 @@ function actionChanged() {
   $("#spec-details").classList.toggle("hidden",!preset);
   $("#experiment-json").value=preset ? JSON.stringify(state.specs[preset] || {},null,2) : "";
   $("#diagnostic-note").classList.toggle("hidden",action!=="diagnostic");
+  $("#workflow-recommendation").textContent=state.recommendedAction ? "Diagnostic mode is preselected because local snapshots exist but source-use evidence remains unresolved. It does not grant data rights." : "";
   buttons();
 }
 
@@ -175,11 +179,52 @@ async function pollJob(id) {
 }
 
 async function refreshHistory() {state.history=await api("/api/history");historyList();}
-function historyList() {
-  $("#run-count").textContent=state.history.length;
+function visibleHistory() {
   const query=$("#history-filter").value.toLowerCase();
-  const rows=state.history.filter(r=>`${r.name} ${r.title || ""}`.toLowerCase().includes(query));
-  $("#history-list").innerHTML=rows.length?rows.map(r=>`<button class="history-item ${r.id===state.selected?"active":""}" data-result="${escape(r.id)}"><strong>${escape(r.name)}</strong><small>${escape(r.start && r.end?`${r.start} → ${r.end}`:r.title || (r.kind==="job"?"Research job":"Data validation"))}</small><span class="badge ${r.diagnostic || r.status!=="completed"?"amber":"green"}">${r.diagnostic?"Development diagnostic":r.status==="refused"?"Refused":r.status==="failed"?"Failed":r.kind==="validation"?"Validation passed":"Completed"}</span></button>`).join(""):'<p class="history-empty">No matching studies. New runs will be saved here.</p>';
+  return state.history.filter(r=>($("#include-substudies").checked || !r.parent_id) && `${r.name} ${r.title || ""}`.toLowerCase().includes(query));
+}
+function historyList() {
+  $("#run-count").textContent=state.history.filter(r=>!r.parent_id).length;
+  $("#trash-toggle").textContent=state.showTrash?"Back to saved studies":"Open Trash";
+  $("#selection-controls").classList.toggle("hidden",state.showTrash);
+  if(state.showTrash){
+    $("#history-list").innerHTML=state.trash.length?state.trash.map(t=>`<div class="trash-item"><strong>${escape(t.name)}</strong><small>Deleted ${escape(t.deleted_utc.slice(0,10))}</small><button class="button secondary" data-restore-study="${escape(t.trash_id)}">Restore</button></div>`).join(""):'<p class="history-empty">Trash is empty. Deleting a study here is reversible.</p>';
+  }else{
+    const rows=visibleHistory();
+    $("#history-list").innerHTML=rows.length?rows.map(r=>`<div class="history-row"><input type="checkbox" aria-label="Select ${escape(r.name)} for deletion" data-check-study="${escape(r.id)}" ${state.checked.has(r.id)?"checked":""} ${r.deletable?"":"disabled"}><button class="history-item ${r.id===state.selected?"active":""}" data-result="${escape(r.id)}"><strong>${escape(r.name)}</strong><small>${escape(r.start && r.end?`${r.start} → ${r.end}`:r.title || (r.kind==="job"?"Research job":"Data validation"))}</small><span class="badge ${r.diagnostic || r.status!=="completed"?"amber":"green"}">${r.diagnostic?"Diagnostic completed":r.status==="refused"?"Refused":r.status==="failed"?"Failed":r.kind==="validation"?"Validation passed":"Completed"}</span></button></div>`).join(""):'<p class="history-empty">No matching studies. New runs will be saved here.</p>';
+  }
+  $("#delete-selected").textContent=`Delete selected${state.checked.size?` (${state.checked.size})`:""}`;
+  buttons();
+}
+
+async function deleteStudies(ids) {
+  if(!ids.length)return;
+  try{
+    const result=await api("/api/studies/trash",{ids});
+    state.checked.clear();await refreshHistory();state.trash=await api("/api/trash");
+    if(state.selected && !state.history.some(r=>r.id===state.selected)){
+      state.selected=null;state.result=null;$("#result-panel").innerHTML='<div class="card empty-state"><h2>Study moved to Trash</h2><p>You can restore it from Open Trash. Market data and saved configurations were preserved.</p></div>';
+    }
+    message(`${result.count} study folder(s) moved to local Trash. Use Open Trash to restore them.`,"success");historyList();
+  }catch(e){message(e.message);await refreshHistory();}
+}
+
+async function restoreStudy(id) {
+  try{await api("/api/studies/restore",{trash_id:id});await refreshHistory();state.trash=await api("/api/trash");historyList();message("Study restored. Its original files were preserved.","success");}catch(e){message(e.message);}
+}
+
+function permissionOnly(validation) {
+  if(!validation || validation.passed!==false || !validation.errors?.length)return false;
+  return validation.source_use?.issues?.length===validation.errors.length || validation.errors.every(e=>/permission for .* (?:not documented|not established)/i.test(e));
+}
+
+async function diagnosticRetry() {
+  const configuration=state.result?.configuration;
+  if(!configuration)return;
+  clearTimeout(descriptionTimer);fillConfiguration(configuration);state.recommendedAction=false;
+  $("#action").value="diagnostic";actionChanged();view("workspace");
+  await describeNow();
+  if(state.valid) await startJob();
 }
 
 async function openResult(id) {
@@ -202,14 +247,19 @@ function warningBlock(validation) {
 
 function renderResult() {
   const r=state.result, c=r.content;
-  let html=`<div class="result-heading"><div><h2>${escape(c.portfolios?"Daily backtest":c.kind || "Data validation")}</h2><p>${escape(r.name)}</p></div>${r.files.includes("report.html")?`<a class="button secondary" href="${artifact("report.html")}" target="_blank" rel="noopener">Open full report ↗</a>`:""}</div>`;
+  let html=`<div class="result-heading"><div><h2>${escape(c.portfolios?"Daily backtest":c.kind || "Data validation")}</h2><p>${escape(r.name)}</p></div><div class="button-row">${r.files.includes("report.html")?`<a class="button secondary" href="${artifact("report.html")}" target="_blank" rel="noopener">Open full report ↗</a>`:""}<button class="button secondary" id="delete-current-study">Delete study</button></div></div>`;
   if(r.diagnostic) html+='<div class="notice result-panel-notice"><strong>DIAGNOSTIC ONLY · source-use review may remain unresolved</strong><p>This output tests the software using local snapshots. It does not grant data rights and is not an accepted historical research result.</p></div>';
   if(c.portfolios) html+=dailyResult(c);
   else if(c.rows) html+=researchResult(c);
   else if(c.action) html+=`<div class="notice error result-panel-notice"><strong>${escape(c.status)}</strong><p>${escape(c.error || "Review the local job log.")}</p></div><pre class="card result-detail">${escape((c.log || []).join("\n"))}</pre>`;
   else html+=warningBlock(c);
+  if(permissionOnly(c) && r.configuration)html+='<section class="card"><h2>Test these settings with local snapshots</h2><p>The data-use review remains unresolved. A diagnostic uses the same configuration, keeps source warnings and every integrity check, and labels its output as diagnostic.</p><button class="button primary" id="retry-diagnostic">Run diagnostic with these settings</button></section>';
+  if(r.children?.length)html+=`<section class="card"><h2>Fold and scenario reports</h2><div class="download-links">${r.children.map(child=>`<button class="button secondary" data-result="${escape(child.id)}">${escape(child.name)}</button>`).join("")}</div></section>`;
   html+=`<section class="card"><h2>Files and reproducibility</h2><p class="quiet">Complete records and effective configurations are saved locally. Return metrics use fractions in JSON and CSV.</p><div class="download-links">${r.files.map(file=>`<a href="${artifact(file)}" ${file.endsWith(".html")?'target="_blank" rel="noopener"':""}>${escape(file)}</a>`).join("")}</div>${c.provenance?`<details><summary>Code, data and runtime versions</summary><pre class="result-detail">${escape(JSON.stringify(c.provenance,null,2))}</pre></details>`:""}</section>`;
   $("#result-panel").innerHTML=html;
+  $("#delete-current-study").disabled=!state.backendCompatible || state.job?.status==="running";
+  $("#delete-current-study").onclick=()=>deleteStudies([r.id]);
+  if($("#retry-diagnostic"))$("#retry-diagnostic").onclick=diagnosticRetry;
   if(c.portfolios || c.rows) drawChart();
 }
 
@@ -281,6 +331,7 @@ function drawChart() {
 }
 
 document.addEventListener("click",async e=>{
+  const restore=e.target.closest("[data-restore-study]");if(restore)restoreStudy(restore.dataset.restoreStudy);
   const nav=e.target.closest("[data-view]");if(nav)view(nav.dataset.view);
   const result=e.target.closest("[data-result]");if(result)openResult(result.dataset.result);
   const chart=e.target.closest("[data-chart]");if(chart){state.chartField=chart.dataset.chart;drawChart();}
@@ -290,6 +341,7 @@ document.addEventListener("click",async e=>{
 
 document.addEventListener("input",e=>{
   const input=e.target;
+  if(input.matches("[data-check-study]")){input.checked?state.checked.add(input.dataset.checkStudy):state.checked.delete(input.dataset.checkStudy);historyList();}
   if(input.matches("[data-path]")){let value=input.type==="checkbox"?input.checked:input.type==="number"?Number(input.value)/Number(input.dataset.scale || 1):input.value;set(state.configuration,input.dataset.path,value);changed();}
   if(input.matches("[data-stage]")){state.configuration.parameters[input.dataset.stageField][Number(input.dataset.stage)]=Number(input.value)/(input.dataset.stageField==="targets"?100:1);changed();}
 });
@@ -302,8 +354,13 @@ $("#discard-json").onclick=()=>{state.jsonDirty=false;syncJSON();buttons();};
 $("#load-config").onclick=()=>{const selected=state.configurations.find(c=>c.id===$("#config-select").value);if(selected){clearTimeout(descriptionTimer);fillConfiguration(selected.configuration);$("#config-name").value=selected.title;message("");}};
 $("#save-config").onclick=save;
 $("#run-study").onclick=startJob;
-$("#action").onchange=actionChanged;
+$("#action").onchange=()=>{state.recommendedAction=false;actionChanged();};
 $("#history-filter").oninput=historyList;
+$("#include-substudies").onchange=historyList;
+$("#select-visible").onclick=()=>{const rows=visibleHistory().filter(r=>r.deletable);const all=rows.every(r=>state.checked.has(r.id));rows.forEach(r=>all?state.checked.delete(r.id):state.checked.add(r.id));historyList();};
+$("#delete-selected").onclick=()=>deleteStudies([...state.checked]);
+$("#clear-refused").onclick=()=>deleteStudies(state.history.filter(r=>!r.parent_id && r.status==="refused" && r.deletable).map(r=>r.id));
+$("#trash-toggle").onclick=async()=>{try{state.showTrash=!state.showTrash;if(state.showTrash)state.trash=await api("/api/trash");historyList();}catch(e){message(e.message);}};
 $("#dismiss-job").onclick=()=>$("#job-panel").classList.add("hidden");
 $("#refresh-data").onclick=async()=>{try{state.data=await api("/api/data");dataCards();message("");}catch(e){message(e.message);}};
 $("#refresh-history").onclick=async()=>{try{await refreshHistory();message("");}catch(e){message(e.message);}};
@@ -313,8 +370,15 @@ window.addEventListener("resize",()=>{if(state.result && !$("#view-results").cla
 async function boot(){
   try{
     const data=await api("/api/bootstrap");state.configurations=data.configurations;state.data=data.data;state.history=data.history;state.specs=data.specifications;
+    state.backendCompatible=data.api_version===2;
+    if(!state.backendCompatible){buttons();message("This tab is connected to an outdated server. Close this tab and launch start-ui.cmd, then use the address printed in its terminal. The newest server prevents this version mismatch.");return;}
+    $("#server-version").textContent=`v${data.version} · ${location.origin}`;
     configurationOptions();fillConfiguration(state.configurations[0].configuration);dataCards();historyList();actionChanged();view(location.hash.slice(1));$("#project-path").textContent=data.project;
+    const required=requiredSymbols().map(s=>state.data.find(d=>d.symbol===s));
+    if(required.every(d=>d?.status==="stored") && required.some(d=>d.authorization!=="documented")){
+      state.recommendedAction=true;$("#action").value="diagnostic";actionChanged();
+    }
     if(data.active_job){state.job={status:"running"};buttons();pollJob(data.active_job);}
   }catch(e){message(`Could not load the local workspace: ${e.message}. Check the terminal running the server.`);}
 }
-boot();
+buttons();boot();

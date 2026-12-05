@@ -18,8 +18,8 @@
   "tested_runtime": "Windows / Python 3.12.7",
   "unit_and_integration_tests": {
     "command": "python -m unittest discover -s tests -v",
-    "count": 43,
-    "result": "passed; 43 tests including source-scope isolation and explicit diagnostic mode"
+    "count": 48,
+    "result": "passed; includes scoped Trash/restore and compatible startup"
   },
   "verified_behaviors": [
     "next-session execution and future-data isolation",
@@ -33,11 +33,11 @@
   "version_control": "Source committed and pushed; consult Git history for commit IDs.",
   "web_ui": {
     "backend_suite": "passed",
-    "browser_qa": "passed in headless Microsoft Edge at desktop and 390px mobile width",
+    "browser_qa": "passed: desktop/mobile, diagnostic retry, default mode, Trash/restore, bulk refused cleanup and outdated-server detection",
     "javascript_errors": 0,
     "source_and_ui_push": "see Git history; local data/results/workspace are excluded",
-    "tests": 43,
-    "version": "0.3.1",
+    "tests": 48,
+    "version": "0.3.2",
     "wheel_assets": "verified"
   }
 }

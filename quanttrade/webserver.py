@@ -10,7 +10,10 @@ import mimetypes
 import secrets
 import threading
 import uuid
+import errno
+from urllib.request import urlopen
 
+from . import __version__
 from .config import DEFAULT, describe, validate
 from .market import load_snapshot
 from .permissions import research_authorization
@@ -21,6 +24,7 @@ from .workflow import run
 
 WEB = Path(__file__).parent / "web"
 ACTIONS = {"validate", "backtest", "diagnostic", "compare", "sweep", "optimize", "evaluate", "walk-forward", "robustness"}
+API_VERSION = 2
 
 
 def now():
@@ -49,6 +53,10 @@ class Studio:
         self.jobs = {}
         self.active = None
         self.history_cache = {}
+
+    def health(self):
+        return {"version": __version__, "api_version": API_VERSION, "project": str(self.project),
+                "data_dir": str(self.data), "outputs_dir": str(self.outputs), "workspace_dir": str(self.workspace)}
 
     def configurations(self):
         values = [{"id": "default", "title": "Volatility · SPY + QQQ", "configuration": deepcopy(DEFAULT), "source": "Illustrative example"}]
@@ -127,9 +135,10 @@ class Studio:
         if not self.outputs.exists():
             return entries
         candidates = {}
+        trash_root = within(self.workspace, "trash/studies")
         for name in ("job.json", "validation.json", "results.json", "research.json"):
             for path in self.outputs.rglob(name):
-                if path.resolve().is_relative_to(self.outputs):
+                if path.resolve().is_relative_to(self.outputs) and not path.resolve().is_relative_to(trash_root):
                     candidates[path.parent] = path
         # Bound disk work for personal use; latest 200 result folders are shown.
         paths = sorted(candidates.values(), key=lambda p: p.stat().st_mtime_ns, reverse=True)[:200]
@@ -158,14 +167,89 @@ class Studio:
                 entries.append(entry)
             except (ValueError, OSError, KeyError, TypeError):
                 continue
+        folders = set(candidates)
+        for entry in entries:
+            folder = self.run_folder(entry["id"])
+            parent = next((p for p in folder.parents if p in folders and p != self.outputs), None)
+            entry["parent_id"] = identifier(parent.relative_to(self.outputs)) if parent else None
+            entry["deletable"] = folder != self.outputs
         return entries
+
+    def trash(self):
+        root = within(self.workspace, "trash/studies")
+        result = []
+        if root.exists():
+            for file in root.glob("*/record.json"):
+                try:
+                    folder = within(root, file.parent.relative_to(root))
+                    record = json.loads(within(folder, "record.json").read_text(encoding="utf-8"))
+                    if (within(folder, "artifacts").is_dir() and record.get("trash_id") == folder.name
+                            and all(isinstance(record.get(k), str) for k in ("name", "study_id", "deleted_utc"))):
+                        result.append(record)
+                except (ValueError, KeyError, OSError, TypeError):
+                    continue
+        return sorted(result, key=lambda r: r["deleted_utc"], reverse=True)
+
+    def trash_studies(self, keys):
+        if not isinstance(keys, list) or not 1 <= len(keys) <= 200 or not all(isinstance(k, str) for k in keys):
+            raise ValueError("select between 1 and 200 study identifiers")
+        with self.lock:
+            if self.active:
+                raise RuntimeError("wait for the active study to finish before deleting results")
+            # Resolve and check every source before any directory move. Market data
+            # and saved configurations are outside this operation's output scope.
+            folders = sorted({self.run_folder(key) for key in keys}, key=lambda p: len(p.parts))
+            if self.outputs in folders:
+                raise ValueError("the output root cannot be deleted; select an individual study")
+            roots = [p for p in folders if not any(parent in folders for parent in p.parents)]
+            moved = []
+            for source in roots:
+                relative = source.relative_to(self.outputs)
+                source = within(self.outputs, relative)
+                trash_id = uuid.uuid4().hex
+                container = within(self.workspace, f"trash/studies/{trash_id}")
+                destination = within(self.workspace, f"trash/studies/{trash_id}/artifacts")
+                if destination.is_relative_to(source):
+                    raise ValueError("Trash cannot be inside the study being deleted; choose a separate workspace directory")
+                container.mkdir(parents=True, exist_ok=False)
+                record = {"trash_id": trash_id, "study_id": identifier(relative), "name": relative.as_posix(), "deleted_utc": now()}
+                write_json(container / "record.json", record)
+                source.rename(destination)
+                moved.append(record)
+            self.history_cache.clear()
+            return {"moved": moved, "count": len(moved)}
+
+    def restore_study(self, trash_id):
+        if not isinstance(trash_id, str) or len(trash_id) != 32 or any(c not in "0123456789abcdef" for c in trash_id):
+            raise ValueError("invalid trash identifier")
+        with self.lock:
+            if self.active:
+                raise RuntimeError("wait for the active study to finish before restoring results")
+            container = within(self.workspace, f"trash/studies/{trash_id}")
+            record = json.loads(within(container, "record.json").read_text(encoding="utf-8"))
+            source = within(container, "artifacts")
+            destination = within(self.outputs, record["name"])
+            if destination == self.outputs or not source.is_dir():
+                raise ValueError("trashed study is not available")
+            if destination.exists():
+                raise ValueError("a study already exists at the original path; nothing was overwritten")
+            if any(t["trash_id"] != trash_id and Path(record["name"]).is_relative_to(Path(t["name"])) for t in self.trash()):
+                raise ValueError("restore the containing study first, then restore its child report")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            source.rename(destination)
+            self.history_cache.clear()
+            return {"restored": record["study_id"], "name": record["name"]}
 
     def result(self, key):
         folder = self.run_folder(key)
         path = next((within(folder, name) for name in ("results.json", "research.json", "validation.json", "job.json") if (folder / name).exists()))
         result = json.loads(path.read_text(encoding="utf-8"))
         files = [p.name for p in sorted(folder.iterdir()) if p.is_file() and p.suffix in (".json", ".csv", ".html") and p.resolve().is_relative_to(folder)]
+        job_file = folder / "job.json"
+        job = json.loads(job_file.read_text(encoding="utf-8")) if job_file.exists() else {}
         return {"id": key, "name": folder.relative_to(self.outputs).as_posix(), "content": result,
+                "configuration": result.get("configuration") or job.get("configuration"),
+                "children": [e for e in self.history() if e.get("parent_id") == key],
                 "diagnostic": self.diagnostic(folder, result), "files": files}
 
     def specs(self):
@@ -308,7 +392,11 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == "/api/bootstrap":
                 self.send(200, {"configurations": self.studio.configurations(), "data": self.studio.data_status(),
                                 "history": self.studio.history(), "specifications": self.studio.specs(),
-                                "project": str(self.studio.project), "active_job": self.studio.active})
+                                **self.studio.health(), "active_job": self.studio.active})
+            elif url.path == "/api/health":
+                self.send(200, self.studio.health())
+            elif url.path == "/api/trash":
+                self.send(200, self.studio.trash())
             elif url.path == "/api/data":
                 self.send(200, self.studio.data_status())
             elif url.path == "/api/history":
@@ -356,6 +444,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, {"configuration": config, "description": describe(config)})
             elif path == "/api/jobs":
                 self.send(202, self.studio.start_job(body))
+            elif path == "/api/studies/trash":
+                self.send(200, self.studio.trash_studies(body.get("ids")))
+            elif path == "/api/studies/restore":
+                self.send(200, self.studio.restore_study(body.get("trash_id")))
             else:
                 self.send(404, {"error": "not found"})
         except RuntimeError as exc:
@@ -370,9 +462,37 @@ def create_server(project, data=None, outputs=None, workspace=None, port=8765):
     return server
 
 
-def serve(project, data=None, outputs=None, workspace=None, port=8765):
-    with create_server(project, data, outputs, workspace, port) as server:
+def serve(project, data=None, outputs=None, workspace=None, port=None, *, open_browser=False):
+    server = None
+    if port is None:
+        expected = Studio(project, data, outputs, workspace).health()
+        for candidate in range(8765, 8785):
+            try:
+                with urlopen(f"http://127.0.0.1:{candidate}/api/health", timeout=.25) as response:
+                    if json.load(response) == expected:
+                        print(f"Quant Trade is already running: http://127.0.0.1:{candidate}", flush=True)
+                        if open_browser:
+                            import webbrowser
+                            webbrowser.open(f"http://127.0.0.1:{candidate}")
+                        return
+            except (OSError, ValueError):
+                pass
+        for candidate in range(8765, 8785):
+            try:
+                server = create_server(project, data, outputs, workspace, candidate)
+                break
+            except OSError as exc:
+                if exc.errno != errno.EADDRINUSE and getattr(exc, "winerror", None) != 10048:
+                    raise
+        if server is None:
+            raise ValueError("no available UI port in 8765–8784; choose --port explicitly")
+    else:
+        server = create_server(project, data, outputs, workspace, port)
+    with server:
         print(f"Quant Trade: http://127.0.0.1:{server.server_address[1]} (Ctrl+C to stop)", flush=True)
+        if open_browser:
+            import webbrowser
+            webbrowser.open(f"http://127.0.0.1:{server.server_address[1]}")
         try:
             server.serve_forever()
         except KeyboardInterrupt:
