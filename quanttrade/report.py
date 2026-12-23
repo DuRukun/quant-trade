@@ -2,10 +2,11 @@
 import html
 import json
 from pathlib import Path
+from statistics import StatisticsError, correlation
 
 
 def chart(series, title, field, percent=False):
-    colors = ["#59d3be", "#f9b865", "#b6a2ff", "#66b5ff", "#e58bc4"]
+    colors = ["#59d3be", "#f9b865", "#b6a2ff", "#66b5ff", "#e58bc4", "#f49481", "#dce37c"]
     values = [row[field] for _, rows in series for row in rows]
     if not values:
         return ""
@@ -43,10 +44,34 @@ def document(title, content):
     <h1>{html.escape(title)}</h1>{content}</html>'''
 
 
+def signal_correlations(config, decisions):
+    p = config["parameters"]["composite"]
+    scores = {}
+    if p["trend_weight"]:
+        scores["Trend"] = [d["components"]["trend"] for d in decisions]
+    if p["mean_reversion_weight"] or p.get("overheat_reduction_weight"):
+        scores["Gated mean reversion"] = [k.get("reversion_contribution", 0.0 if k["reversion_gated"] else k["reversion_score"])
+                                           for k in (d["components"] for d in decisions)]
+    if p["vix_weight"]:
+        scores["VIX"] = [d["components"]["vix_score"] for d in decisions]
+    if p["target_volatility"]:
+        scores["Volatility multiplier"] = [d["components"]["volatility_scale"] for d in decisions]
+    rows = []
+    for name, values in scores.items():
+        row = {"Component": name}
+        for other, series in scores.items():
+            try:
+                row[other] = correlation(values, series)
+            except StatisticsError:
+                row[other] = None
+        rows.append(row)
+    return rows
+
+
 def render_run(result, output):
     c, v = result["configuration"], result["validation"]
     portfolios = result["portfolios"]
-    summary = [{"portfolio": p["name"], **{k: p["metrics"][k] for k in ("total_return", "cagr", "volatility", "maximum_drawdown", "sharpe", "sortino", "trade_count", "exposure_episodes", "average_exposure", "final_nav_usd")}} for p in portfolios]
+    summary = [{"portfolio": p["name"], **{k: p["metrics"].get(k) for k in ("total_return", "cagr", "volatility", "maximum_drawdown", "sharpe", "sortino", "calmar", "annualized_gross_turnover", "total_friction_to_average_nav", "average_exposure", "final_nav_usd")}} for p in portfolios]
     diagnostic = result.get("run_mode") == "diagnostic"
     body = '<div class="warning"><strong>DIAGNOSTIC ONLY</strong><p>Existing local snapshots were processed for software testing. Source-use permissions may remain unresolved. This does not grant data rights or establish an accepted historical research result.</p></div>' if diagnostic else ''
     body += f'<p>{html.escape(result["description"])}</p><p>Requested interval: {c["start"]} through {c["end"]}; {v["duration_years"]:.2f} years. First/last sessions: {v["first_session"]} / {v["last_session"]}. Research target: 20 years.</p>'
@@ -57,9 +82,12 @@ def render_run(result, output):
     body += chart([(p["name"], p["equity"]) for p in portfolios], "Invested exposure", "exposure", True)
     body += chart([(p["name"], p["equity"]) for p in portfolios], "Cash and receivables allocation", "cash_allocation", True)
     body += '<h2>Annual returns (fractions; first/last may be partial years)</h2>' + table([{"year": year, **{p["name"]: p["metrics"]["annual_returns"].get(year) for p in portfolios}} for year in portfolios[0]["metrics"]["annual_returns"]])
+    if c["strategy"] == "composite":
+        body += '<h2>Daily signal correlations</h2><p>Pearson correlations across active components. Undefined entries indicate a constant series.</p>'
+        body += table(signal_correlations(c, portfolios[0]["decisions"]))
     for p in portfolios:
         body += f'<h2>{html.escape(p["name"])}: costs, activity and conventions</h2><pre>{html.escape(json.dumps(p["metrics"], indent=2))}</pre>'
         body += f'<p>Trade records: <a href="{p["name"]}-fills.csv">CSV</a>; daily ledger: <a href="{p["name"]}-equity.csv">CSV</a>. Full decision state, distributions and unfilled intents are in <a href="results.json">results.json</a>.</p>'
     body += '<h2>Validation and reproducibility</h2><pre>' + html.escape(json.dumps({"validation": v, "provenance": result["provenance"]}, indent=2)) + '</pre>'
     body += '<h2>Effective configuration</h2><pre>' + html.escape(json.dumps(c, indent=2)) + '</pre>'
-    Path(output).write_text(document("DIAGNOSTIC ONLY - daily backtest" if diagnostic else "Daily volatility research", body), encoding="utf-8")
+    Path(output).write_text(document("DIAGNOSTIC ONLY - daily backtest" if diagnostic else "Daily strategy research", body), encoding="utf-8")

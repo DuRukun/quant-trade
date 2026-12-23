@@ -10,14 +10,14 @@ import json
 from pathlib import Path
 from time import perf_counter
 
-from .config import describe, validate
+from .config import describe, signal_symbols, validate, warmup_symbols
 from .util import canonical, digest
 from .validation import prepare
 from .workflow import evaluate, provenance
 
 
 def input_fingerprint(config, root):
-    signals = [] if config["strategy"] == "buy_hold" else ["VIX", "VXN"] if config["signal"] == "max(VIX,VXN)" else [config["signal"]]
+    signals = signal_symbols(config)
     symbols = sorted(set(config["assets"]) | set(config["benchmarks"]) | set(signals))
     files = []
     for symbol in symbols:
@@ -70,6 +70,8 @@ class PreviewCache:
             result["preview"].update(cached=True, calculation_ms=round((perf_counter() - started) * 1000), session_calculations=self.evaluations)
             return result
         requirements = {k: config[k] for k in ("start", "end", "strategy", "signal", "assets", "benchmarks", "warmup_sessions", "snapshot_ids")}
+        requirements["signal_symbols"] = signal_symbols(config)
+        requirements["warmup_symbols"] = warmup_symbols(config)
         requirements["fractional"] = config["execution"]["fractional"]
         bundle_key = digest(canonical({"requirements": requirements, "data": data_key}))
         if bundle_key in self.bundles:
@@ -87,6 +89,7 @@ class PreviewCache:
         result = {"schema_version": 1, "run_mode": "diagnostic", "configuration": frozen,
                   "description": describe(config), "validation": bundle["validation"], "provenance": info,
                   "portfolios": [{"name": p["name"], "metrics": p["metrics"],
+                                  "adjustment_dates": sorted({f["date"] for f in p["fills"]}),
                                   "equity": [{k: row[k] for k in ("date", "nav_usd", "drawdown", "exposure", "cash_allocation")} for row in p["equity"]]} for p in portfolios],
                   "preview": {"key": key, "cached": False, "saved": False, "calculation_ms": round((perf_counter() - started) * 1000),
                               "session_calculations": self.evaluations,

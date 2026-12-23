@@ -16,7 +16,7 @@ import socket
 from urllib.request import urlopen
 
 from . import __version__
-from .config import DEFAULT, describe, validate
+from .config import DEFAULT, composite_example, describe, validate
 from .market import load_snapshot
 from .permissions import research_authorization
 from .research import compare, sweep, chronological, robustness
@@ -27,7 +27,7 @@ from .preview import PreviewCache
 
 WEB = Path(__file__).parent / "web"
 ACTIONS = {"validate", "backtest", "diagnostic", "compare", "sweep", "optimize", "evaluate", "walk-forward", "robustness"}
-API_VERSION = 3
+API_VERSION = 10
 
 
 class LocalHTTPServer(ThreadingHTTPServer):
@@ -54,6 +54,24 @@ def within(root, relative):
     if not target.is_relative_to(root.resolve()):
         raise ValueError("path is outside the local workspace")
     return target
+
+
+def saved_configuration(path):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("saved configuration does not exist")
+    item = json.loads(path.read_text(encoding="utf-8"))
+    return {"id": path.stem, "title": item["title"], "configuration": validate(item["configuration"]),
+            "source": "Saved locally", "saved_utc": item["saved_utc"]}
+
+
+def saved_configurations(folder):
+    values = []
+    for path in sorted(folder.glob("*.json"), reverse=True):
+        try:
+            values.append(saved_configuration(path))
+        except (ValueError, OSError, TypeError, KeyError):
+            continue
+    return values
 
 
 class Studio:
@@ -90,18 +108,27 @@ class Studio:
         buy = deepcopy(DEFAULT)
         buy["strategy"] = "buy_hold"
         values.append({"id": "buy-hold", "title": "Buy and hold · SPY + QQQ", "configuration": buy, "source": "Illustrative example"})
-        folder = self.workspace / "configs"
-        if folder.exists():
-            for path in sorted(folder.glob("*.json"), reverse=True):
-                if not path.resolve().is_relative_to(folder.resolve()):
-                    continue
-                try:
-                    item = json.loads(path.read_text(encoding="utf-8"))
-                    values.append({"id": path.stem, "title": item["title"], "configuration": validate(item["configuration"]),
-                                   "source": "Saved locally", "saved_utc": item["saved_utc"]})
-                except (ValueError, OSError, TypeError, KeyError):
-                    continue
-        return values
+        values.append({"id": "composite", "title": "Composite signals · SPY + QQQ", "configuration": composite_example(), "source": "Development example"})
+        return values + saved_configurations(within(self.workspace, "configs"))
+
+    def configuration_trash(self):
+        return [{"id": item["id"], "title": item["title"]}
+                for item in saved_configurations(within(self.workspace, "trash/configurations"))]
+
+    def move_configuration(self, key, *, restore=False):
+        if not isinstance(key, str) or len(key) != 32 or any(ch not in "0123456789abcdef" for ch in key):
+            raise ValueError("select a saved configuration")
+        with self.lock:
+            folders = within(self.workspace, "configs"), within(self.workspace, "trash/configurations")
+            source_dir, destination_dir = folders[::-1] if restore else folders
+            source = source_dir / f"{key}.json"
+            destination = destination_dir / source.name
+            item = saved_configuration(source)
+            if destination.exists() or destination.is_symlink():
+                raise ValueError("a configuration already exists at the destination")
+            destination_dir.mkdir(parents=True, exist_ok=True)
+            source.rename(destination)
+            return item
 
     def save(self, title, configuration):
         if not isinstance(title, str) or not 1 <= len(title.strip()) <= 80:
@@ -109,12 +136,13 @@ class Studio:
         config = validate(configuration)
         name = uuid.uuid4().hex
         item = {"title": title.strip(), "configuration": config, "saved_utc": now()}
-        write_json(self.workspace / "configs" / f"{name}.json", item)
+        with self.lock:
+            write_json(within(self.workspace, "configs") / f"{name}.json", item)
         return {"id": name, **item, "source": "Saved locally"}
 
     def data_status(self):
         result = []
-        for symbol in ("SPY", "QQQ", "VIX", "VXN"):
+        for symbol in ("SPY", "QQQ", "VIX", "VXN", "VIX3M"):
             item = {"symbol": symbol, "status": "missing", "authorization": "unresolved"}
             try:
                 _, meta = load_snapshot(self.data, symbol)
@@ -333,7 +361,8 @@ class Studio:
                 run(config, self.data, folder, run_mode="diagnostic" if action == "diagnostic" else "research")
             elif action == "compare":
                 other = deepcopy(config)
-                other["strategy"] = "buy_hold" if config["strategy"] == "volatility" else "volatility"
+                other["strategy"] = "volatility" if config["strategy"] == "buy_hold" else "buy_hold"
+                other["parameters"].pop("composite", None)
                 compare([config, other], self.data, folder)
             elif action == "sweep":
                 sweep(config, self.data, folder, spec, progress)
@@ -424,6 +453,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, self.studio.health())
             elif url.path == "/api/trash":
                 self.send(200, self.studio.trash())
+            elif url.path == "/api/configurations/trash":
+                self.send(200, self.studio.configuration_trash())
             elif url.path == "/api/data":
                 self.send(200, self.studio.data_status())
             elif url.path == "/api/history":
@@ -466,6 +497,8 @@ class Handler(BaseHTTPRequestHandler):
             path = urlsplit(self.path).path
             if path == "/api/configurations":
                 self.send(201, self.studio.save(body.get("title"), body.get("configuration")))
+            elif path in ("/api/configurations/trash", "/api/configurations/restore"):
+                self.send(200, self.studio.move_configuration(body.get("id"), restore=path.endswith("/restore")))
             elif path == "/api/describe":
                 config = validate(body)
                 self.send(200, {"configuration": config, "description": describe(config)})

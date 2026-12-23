@@ -7,9 +7,9 @@ const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({"&":"
 const pct = (value, digits=2) => Number.isFinite(value) ? `${(value * 100).toFixed(digits)}%` : "—";
 const number = (value, digits=2) => Number.isFinite(value) ? value.toLocaleString(undefined, {maximumFractionDigits:digits}) : "—";
 const money = (value) => Number.isFinite(value) ? new Intl.NumberFormat(undefined, {style:"currency",currency:"USD",maximumFractionDigits:2}).format(value) : "—";
-const get = (object, path) => path.split(".").reduce((o,k) => o[k], object);
+const get = (object, path) => path.split(".").reduce((o,k) => o?.[k], object);
 function set(object, path, value) { const keys=path.split("."); const last=keys.pop(); keys.reduce((o,k) => o[k],object)[last]=value; }
-const state = {configuration:null, configurations:[], data:[], history:[], specs:{}, valid:false, dirty:false,
+const state = {configuration:null, configurations:[], configurationBusy:false, data:[], history:[], specs:{}, valid:false, dirty:false,
   jsonDirty:false, job:null, selected:null, chartField:"nav_usd", chartHidden:new Set(), result:null, descriptionRequest:0,
   checked:new Set(), trash:[], showTrash:false, backendCompatible:false, recommendedAction:false, jobStayOnWorkspace:false,
   preview:{enabled:false,inFlight:false,pending:false,timer:null,revision:0,completedRevision:-1,result:null,chartField:"nav_usd",chartHidden:new Set(),savedKey:null,savingKey:null}};
@@ -43,7 +43,12 @@ function view(name) {
 function buttons() {
   const busy=state.job?.status==="running";
   $("#run-study").disabled=!state.backendCompatible || busy || state.preview.inFlight || !state.valid || state.jsonDirty;
-  $("#save-config").disabled=!state.backendCompatible || !state.valid || state.jsonDirty;
+  const configurationBusy=!state.backendCompatible || state.configurationBusy;
+  $("#config-select").disabled=configurationBusy;
+  $("#load-config").disabled=configurationBusy;
+  $("#save-config").disabled=configurationBusy || !state.valid || state.jsonDirty;
+  $("#delete-config").disabled=configurationBusy || selectedConfiguration()?.source!=="Saved locally";
+  $$("[data-restore-config]").forEach(button=>{button.disabled=configurationBusy;});
   $("#run-study").innerHTML=busy ? "Study in progress…" : $("#action").value==="diagnostic" ? "Run diagnostic <span aria-hidden='true'>→</span>" : "Run study <span aria-hidden='true'>→</span>";
   $("#config-state").textContent=state.jsonDirty ? "Unapplied JSON edits" : state.dirty ? "Unsaved edits" : state.configuration?.illustrative ? "Illustrative settings" : "Research configuration";
   $("#json-state").textContent=state.jsonDirty ? "Apply or discard before running" : "In sync with the form";
@@ -60,6 +65,10 @@ function configurationOptions(selected="default") {
   $("#config-select").value=selected;
 }
 
+function selectedConfiguration() {
+  return state.configurations.find(item=>item.id===$("#config-select").value);
+}
+
 function fillConfiguration(configuration) {
   state.configuration=copy(configuration); state.valid=false; state.dirty=false; state.jsonDirty=false;
   state.warmupAutoAdjusted=false;
@@ -67,7 +76,7 @@ function fillConfiguration(configuration) {
   $$("[data-path]").forEach(input=>{
     const value=get(configuration,input.dataset.path);
     if(input.type==="checkbox") input.checked=value;
-    else input.value=typeof value==="number" ? Number((value * Number(input.dataset.scale || 1)).toFixed(10)) : value;
+    else input.value=typeof value==="number" ? Number((value * Number(input.dataset.scale || 1)).toFixed(10)) : value ?? "";
   });
   const weight=(configuration.assets.SPY || 0)*100;
   $("#spy-weight").value=weight; allocationLabels(weight);
@@ -76,10 +85,16 @@ function fillConfiguration(configuration) {
 
 function allocationLabels(weight) { $("#spy-label").textContent=`SPY ${number(weight)}%`; $("#qqq-label").textContent=`QQQ ${number(100-weight)}%`; }
 function strategyVisibility() {
-  const buy=state.configuration.strategy==="buy_hold";
-  $("#volatility-settings").classList.toggle("hidden",buy);
-  $("#signal").disabled=buy;$("#initial").disabled=buy;
+  const mode=state.configuration.strategy, buy=mode==="buy_hold", composite=mode==="composite";
+  $("#volatility-settings").classList.toggle("hidden",mode!=="volatility");
+  $("#composite-settings").classList.toggle("hidden",!composite);
+  $("#show-extreme-vix").classList.toggle("hidden",!composite);
+  $("#extreme-vix-settings").classList.toggle("hidden",!state.configuration.parameters.composite?.extreme_vix_buy);
+  $("#volatility-index").classList.toggle("hidden",composite);
+  $$("#advanced-settings [data-path^='parameters.']").forEach(input=>input.closest(".field").classList.toggle("hidden",composite));
+  $("#signal").disabled=buy || composite;$("#initial").disabled=buy;
   $("#initial").value=buy?100:state.configuration.initial_exposure*100;
+  syncSettings.forEach(sync=>sync());
 }
 function syncJSON() { if(!state.jsonDirty) $("#config-json").value=JSON.stringify(state.configuration,null,2); }
 function changed() {state.dirty=true;state.valid=false;state.descriptionRequest++;invalidatePreview();syncJSON();strategyVisibility();readiness();ruleHelp();buttons();clearTimeout(descriptionTimer);descriptionTimer=setTimeout(describeNow,250);}
@@ -101,20 +116,62 @@ async function describeNow() {
   buttons();
 }
 
+// The range is a shortcut. Only the number input writes to the configuration.
+function pairSlider(input, upper) {
+  const slider=document.createElement("input");
+  slider.type="range";
+  slider.className="setting-slider";
+  slider.min=input.min;
+  slider.step=input.step || "1";
+  slider.setAttribute("aria-label",(input.getAttribute("aria-label") || input.labels[0].textContent.trim())+" slider");
+  const sync=()=>{
+    slider.max=input.max || Math.max(upper,Math.ceil(input.valueAsNumber || 0));
+    slider.value=input.value;
+    slider.disabled=input.disabled;
+    slider.hidden=input.value==="";
+  };
+  slider.addEventListener("input",()=>{
+    input.value=slider.value;
+    input.dispatchEvent(new Event("input",{bubbles:true}));
+  });
+  input.addEventListener("input",sync);
+  input.after(slider);
+  sync();
+  return sync;
+}
+
+const syncSettings=[
+  pairSlider($("#exit-level"),60), pairSlider($("#exit-days"),60),
+  pairSlider($("#cooldown"),60),
+  ...$$('input[type="number"][max][data-path]:not([data-optional])').map(input=>pairSlider(input))
+];
+
 function stages() {
   const p=state.configuration.parameters;
   $("#stage-list").innerHTML=p.thresholds.map((level,i)=>`<div class="stage-row"><span class="stage-label">Stage ${i+1}</span><input type="number" min="0.1" step="0.1" aria-label="Stage ${i+1} index level" data-stage="${i}" data-stage-field="thresholds" value="${Number(level)}"><input type="number" min="0" max="100" step="1" aria-label="Stage ${i+1} exposure percent" data-stage="${i}" data-stage-field="targets" value="${Number((p.targets[i]*100).toFixed(8))}"><button class="remove-stage" data-remove-stage="${i}" aria-label="Remove stage ${i+1}" ${p.thresholds.length===1?"disabled":""}>×</button></div>`).join("");
+  $$("[data-stage]").forEach(input=>{
+    const cell=document.createElement("div");
+    input.replaceWith(cell);
+    cell.append(input);
+    pairSlider(input,100);
+  });
 }
 
 function requiredSymbols() {
   const c=state.configuration;
-  const signals=c.strategy==="buy_hold" ? [] : c.signal==="max(VIX,VXN)" ? ["VIX","VXN"] : [c.signal];
+  const p=c.parameters.composite;
+  const signals=c.strategy==="volatility" ? (c.signal==="max(VIX,VXN)" ? ["VIX","VXN"] : [c.signal]) : [];
+  if(c.strategy==="composite" && (p.vix_weight || p.extreme_vix_buy)) signals.push("VIX");
+  if(c.strategy==="composite" && p.vix_weight && p.vix_mode==="term_structure") signals.push("VIX3M");
   return [...new Set([...Object.keys(c.assets),...c.benchmarks,...signals])];
 }
 
 function readiness() {
   if(!state.configuration) return;
   const required=requiredSymbols();
+  const needsVix3m=required.includes("VIX3M") && !state.configuration.snapshot_ids.VIX3M
+    && state.data.find(item=>item.symbol==="VIX3M")?.status!=="stored";
+  $("#vix3m-notice").classList.toggle("hidden",!needsVix3m);
   let ready=0;
   $("#readiness-list").innerHTML=required.map(symbol=>{
     const item=state.data.find(d=>d.symbol===symbol);
@@ -144,12 +201,38 @@ function actionChanged() {
 }
 
 async function save() {
-  if(!state.valid || state.jsonDirty) return;
+  if(!state.valid || state.jsonDirty || state.configurationBusy) return;
+  const revision=state.preview.revision;
+  state.configurationBusy=true;buttons();
   try {
     const saved=await api("/api/configurations",{title:$("#config-name").value,configuration:state.configuration});
-    state.configurations.push(saved); configurationOptions(saved.id);state.dirty=false;buttons();
+    state.configurations.push(saved); configurationOptions(saved.id);
+    if(revision===state.preview.revision)state.dirty=false;
     message("Saved a new local configuration version. Existing files were preserved.","success");
-  } catch(e) {message(e.message);}
+  } catch(e) {message(e.message);} finally {state.configurationBusy=false;buttons();}
+}
+
+async function refreshConfigurationTrash() {
+  const list=$("#config-trash-list");
+  try {
+    const items=await api("/api/configurations/trash");
+    list.innerHTML=items.length?items.map(item=>`<div class="config-trash-row"><span>${escape(item.title)}</span><button class="text-button" data-restore-config="${escape(item.id)}" aria-label="Restore ${escape(item.title)}">Restore</button></div>`).join(""):'<p class="quiet">No deleted configurations.</p>';
+  } catch(e) {list.textContent=e.message;}
+  buttons();
+}
+
+async function moveConfiguration(id, restore=false) {
+  if(state.configurationBusy || !state.backendCompatible)return;
+  const selected=$("#config-select").value;
+  state.configurationBusy=true;buttons();
+  try {
+    const item=await api(`/api/configurations/${restore?"restore":"trash"}`,{id});
+    state.configurations=state.configurations.filter(config=>config.id!==id);
+    if(restore)state.configurations.push(item);
+    configurationOptions(restore?id:selected===id?"default":selected);
+    if($("#config-trash").open)await refreshConfigurationTrash();
+    message(restore?`Restored ${item.title}.`:`Moved ${item.title} to Deleted configurations.`,"success");
+  } catch(e) {message(e.message);} finally {state.configurationBusy=false;buttons();}
 }
 
 async function startJob(options={}) {
@@ -252,7 +335,7 @@ async function openResult(id) {
   try {
     const result=await api(`/api/result?id=${encodeURIComponent(id)}`);
     if(state.selected!==id) return;
-    state.result=result;state.chartField="nav_usd";state.chartHidden=new Set();renderResult();
+    state.result=result;state.chartRange=null;state.chartField="nav_usd";state.chartHidden=new Set();renderResult();
   } catch(e) {$("#result-panel").innerHTML=`<div class="notice error">${escape(e.message)}</div>`;}
 }
 
@@ -284,8 +367,8 @@ function renderResult() {
 
 function dailyResult(c) {
   const main=c.portfolios[0], m=main.metrics;
-  let html=`<div class="metric-grid"><div class="metric-card"><span>Total return</span><strong>${pct(m.total_return)}</strong></div><div class="metric-card"><span>CAGR</span><strong>${pct(m.cagr)}</strong></div><div class="metric-card"><span>Maximum drawdown</span><strong>${pct(m.maximum_drawdown)}</strong></div><div class="metric-card"><span>Sharpe ratio</span><strong>${Number.isFinite(m.sharpe)?m.sharpe.toFixed(2):"—"}</strong></div></div><section class="card chart-card"><div class="chart-toolbar"><h2 id="chart-title">Equity · USD</h2><div class="segments" aria-label="Chart metric">${[["nav_usd","Equity"],["drawdown","Drawdown"],["exposure","Exposure"],["cash_allocation","Cash"]].map(([key,label])=>`<button data-chart="${key}" class="${key===state.chartField?"active":""}">${label}</button>`).join("")}</div></div><div id="chart" class="chart-container"></div><div id="chart-legend" class="chart-legend"></div><p class="footnote">${escape(c.configuration.start)} → ${escape(c.configuration.end)} · ${number(c.validation.duration_years)} years · all idle periods included. No end liquidation.</p></section>`;
-  html+='<section class="card"><h2>Benchmark comparison</h2>'+table(["Portfolio","Total return","CAGR","Volatility","Max drawdown","Sharpe","Sortino","Final value"],c.portfolios.map(p=>[p.name,pct(p.metrics.total_return),pct(p.metrics.cagr),pct(p.metrics.volatility),pct(p.metrics.maximum_drawdown),number(p.metrics.sharpe),number(p.metrics.sortino),money(p.metrics.final_nav_usd)]))+'<p class="footnote">Same interval, starting cash and cost/distribution model. Undefined metrics appear as —.</p></section>';
+  let html=metricCards(m)+`<section class="card chart-card"><div class="chart-toolbar"><h2 id="chart-title">Equity · USD</h2><div class="segments" aria-label="Chart metric">${[["nav_usd","Equity"],["drawdown","Drawdown"],["exposure","Exposure"],["cash_allocation","Cash"]].map(([key,label])=>`<button data-chart="${key}" class="${key===state.chartField?"active":""}">${label}</button>`).join("")}</div></div><div id="chart" class="chart-container"></div><div id="chart-legend" class="chart-legend"></div><p class="footnote">${escape(c.configuration.start)} → ${escape(c.configuration.end)} · ${number(c.validation.duration_years)} years · all idle periods included. No end liquidation.</p></section>`;
+  html+='<section class="card"><h2>Benchmark comparison</h2>'+table(["Portfolio","Total return","CAGR","Volatility","Max drawdown","Sharpe","Sortino","Calmar","Final value"],c.portfolios.map(p=>[p.name,pct(p.metrics.total_return),pct(p.metrics.cagr),pct(p.metrics.volatility),pct(p.metrics.maximum_drawdown),number(p.metrics.sharpe),number(p.metrics.sortino),number(p.metrics.calmar),money(p.metrics.final_nav_usd)]))+'<p class="footnote">Same interval, starting cash and cost/distribution model. Undefined metrics appear as —.</p></section>';
   html+='<section class="card"><h2>Exposure, cash and activity</h2>'+table(["Portfolio","Average exposure","Adjustments","Exposure episodes","Turnover","Commission","Slippage","Spread"],c.portfolios.map(p=>[p.name,pct(p.metrics.average_exposure),number(p.metrics.adjustment_days,0),number(p.metrics.exposure_episodes,0),number(p.metrics.turnover_one_way),money(p.metrics.commission_usd),money(p.metrics.slippage_usd),money(p.metrics.spread_usd)]))+`<p class="footnote">Evidence: ${escape(m.evidence_status || "Review event counts")}. Event concentration and exact metric conventions are recorded in results.json.</p></section>`;
   html+='<section class="card"><h2>Annual returns</h2>'+table(["Year",...c.portfolios.map(p=>p.name)],Object.keys(m.annual_returns).map(year=>[year,...c.portfolios.map(p=>pct(p.metrics.annual_returns[year]))]))+'</section>';
   html+='<section class="card"><h2>Trade ledger</h2><p class="quiet">Most recent 100 fills for the strategy. Download the full CSV below.</p>'+table(["Execution date","Signal date","ETF","Shares","Fill price","Commission","Status"],main.fills.slice(-100).reverse().map(f=>[f.date,f.signal_date,f.symbol,number(f.quantity,6),money(f.fill_price),money(f.commission_usd),f.status]))+'</section>';
@@ -303,7 +386,7 @@ function researchResult(c) {
 }
 
 function portfolioLabel(name) {
-  return {volatility:"Your volatility strategy",buy_hold:"Buy & hold basket",buy_hold_SPY:"Buy & hold SPY",buy_hold_QQQ:"Buy & hold QQQ"}[name] || name;
+  return {volatility:"Your volatility strategy",composite:"Composite exposure",buy_hold:"Buy & hold basket",buy_hold_SPY:"Buy & hold SPY",buy_hold_QQQ:"Buy & hold QQQ"}[name] || name;
 }
 
 function ruleHelp() {
@@ -315,6 +398,10 @@ function ruleHelp() {
   const sell=p.reduction===1 ? `Move the exposure target to ${pct(p.baseline,0)} after ${p.exit_days} consecutive trading days below ${p.exit_level}.` : `Reduce the target's excess above ${pct(p.baseline,0)} by ${pct(p.reduction,0)} after every ${p.exit_days} consecutive trading days below ${p.exit_level}.`;
   $("#sell-summary").textContent=`Sell instruction: ${sell}${state.warmupAutoAdjusted?` Earlier observations were increased to ${c.warmup_sessions} to support this rule.`:""}`;
   $("#simple-description").textContent=c.strategy==="buy_hold" ? "Buy the selected ETF basket at the first session's execution price, subject to costs and cash. Hold it through the period. The volatility rules are not used." : `Start ${pct(c.initial_exposure,0)} invested. Watch completed daily ${c.signal} levels. ${p.trigger==="crossing"?"Buy only when a level is crossed from below.":"An unused buy level can trigger when the index is at or above it."} ${p.jump==="highest"?"A jump handles all newly reached stages in one adjustment.":"A jump consumes the lowest eligible stage first."} ${sell} ${p.reset==="exit"?"Buy stages become available again after the low-volatility exit.":"A stage becomes available again after the index falls below its level."}`;
+  if(c.strategy==="composite") {
+    const s=p.composite;
+    $("#simple-description").textContent=`Set the equity target from 50-, 100- and 200-session trend, gated mean reversion and ${s.vix_weight?pct(s.vix_weight,0)+" VIX weight":"zero VIX weight"}. ${s.minimum_exposure?`The initial and subsequent targets have a ${pct(s.minimum_exposure,0)} minimum. `:""}Smooth over ${s.smoothing_sessions} sessions and adjust only when the target differs from actual exposure by more than ${pct(s.deadband,1)}. The remainder stays in cash.`;
+  }
   const defaults=state.configurations.find(item=>item.id==="default")?.configuration;
   const advanced=["strategy","initial_exposure","parameters.trigger","parameters.sizing","parameters.jump","parameters.reset","parameters.baseline","parameters.reduction","parameters.cooldown_days","warmup_sessions","execution","metrics","benchmarks","snapshot_ids"];
   const count=defaults?advanced.filter(path=>JSON.stringify(get(c,path))!==JSON.stringify(get(defaults,path))).length:0;
@@ -359,6 +446,7 @@ async function calculatePreview(manual=false) {
   try{
     const result=await api("/api/preview",configuration);
     if(revision!==p.revision){p.pending=true;return;}
+    if(p.result?.configuration.start!==result.configuration.start || p.result?.configuration.end!==result.configuration.end)p.chartRange=null;
     p.result=result;p.completedRevision=revision;
     $("#preview-error").classList.add("hidden");
     renderPreview();
@@ -377,12 +465,31 @@ async function calculatePreview(manual=false) {
   }
 }
 
+function metricCards(m, preview=false) {
+  const ratio=value=>Number.isFinite(value)?value.toFixed(2):"—";
+  const cards=[
+    ["Total return",pct(m.total_return),"Includes time spent in cash."],
+    ["CAGR",pct(m.cagr),"Compounded yearly growth."],
+    ["Maximum drawdown",pct(m.maximum_drawdown),"Worst decline from a peak."],
+    ["Sharpe ratio",ratio(m.sharpe),"Excess return per unit of volatility."],
+    ["Sortino ratio",ratio(m.sortino),"Excess return per unit of downside risk."],
+    ["Calmar ratio",ratio(m.calmar),"CAGR divided by the size of the worst drawdown."],
+    ["Annualized volatility",pct(m.volatility),"How much daily returns vary, scaled to a year."],
+    ["ETF purchases / sales",number(m.trade_count,0),"Each ETF fill counts as one trade."]
+  ];
+  const rules=m.conventions;
+  const assumptions=rules ? `Annual reference return ${pct(rules.reference_return_annual)} · ${number(rules.annualization_sessions,0)} sessions per year. ` : "";
+  return `<div class="metric-grid ${preview?"preview-metrics":""}">${cards.map(([label,value,help])=>
+    `<div class="metric-card"><span>${label}</span><strong>${value}</strong><small>${help}</small></div>`).join("")}</div>
+    <p class="footnote metric-note">${assumptions}Sharpe and Sortino are annualized. A dash means the metric is unavailable or undefined.</p>`;
+}
+
 function renderPreview() {
   const result=state.preview.result, main=result.portfolios[0], m=main.metrics, c=result.configuration;
-  const metrics=`<div class="metric-grid preview-metrics"><div class="metric-card"><span>Total return</span><strong>${pct(m.total_return)}</strong><small>Includes time spent in cash.</small></div><div class="metric-card"><span>Yearly growth (CAGR)</span><strong>${pct(m.cagr)}</strong><small>Annualized across the full period.</small></div><div class="metric-card"><span>Worst fall from a peak</span><strong>${pct(m.maximum_drawdown)}</strong><small>Maximum drawdown.</small></div><div class="metric-card"><span>ETF purchases / sales</span><strong>${number(m.trade_count,0)}</strong><small>Each ETF fill counts as one trade.</small></div></div>`;
+  const metrics=metricCards(m,true);
   let html=`<section class="card chart-card"><div class="chart-toolbar"><h2 id="preview-chart-title">Equity - USD</h2><div class="segments" aria-label="Live preview chart metric">${[["nav_usd","Account value"],["drawdown","Drawdown"],["exposure","Invested %"]].map(([key,label])=>`<button data-chart="${key}" data-chart-context="preview" class="${state.preview.chartField===key?"active":""}">${label}</button>`).join("")}</div></div><div id="preview-chart" class="chart-container"></div><div id="preview-chart-legend" class="chart-legend"></div><p class="footnote">${escape(c.start)} to ${escape(c.end)} - ${number(result.validation.duration_years)} years. Final holdings are valued at the last close; they are not automatically sold.</p></section>`;
   html+=metrics;
-  html+='<section class="card preview-benchmarks"><h2>How it compares</h2>'+table(["Portfolio","Total return","Yearly growth","Worst fall"],result.portfolios.map(portfolio=>[portfolioLabel(portfolio.name),pct(portfolio.metrics.total_return),pct(portfolio.metrics.cagr),pct(portfolio.metrics.maximum_drawdown)]))+'<p class="field-help">Buy-and-hold benchmarks invest at the start using the same initial cash, costs and distribution model.</p></section>';
+  html+='<section class="card preview-benchmarks"><h2>How it compares</h2>'+table(["Portfolio","Total return","Yearly growth","Worst fall","Sharpe","Sortino","Calmar","Volatility"],result.portfolios.map(portfolio=>[portfolioLabel(portfolio.name),pct(portfolio.metrics.total_return),pct(portfolio.metrics.cagr),pct(portfolio.metrics.maximum_drawdown),number(portfolio.metrics.sharpe),number(portfolio.metrics.sortino),number(portfolio.metrics.calmar),pct(portfolio.metrics.volatility)]))+'<p class="field-help">Buy-and-hold benchmarks invest at the start using the same initial cash, costs and distribution model.</p></section>';
   html+=warningBlock(result.validation);
   html+=`<p class="footnote preview-caveat">Diagnostic software preview using local snapshots. ${escape(result.preview.multiple_testing)} Server-session calculations: ${result.preview.session_calculations}. No study was saved.</p>`;
   $("#preview-result").innerHTML=html;$("#preview-result").classList.remove("preview-stale");
@@ -400,6 +507,41 @@ async function savePreview() {
   await startJob({action:"diagnostic",configuration:state.preview.result.configuration,stayOnWorkspace:true});
 }
 
+function enableTimelineZoom(svg, count, right, select) {
+  const left=65;
+  const position=e=>new DOMPoint(e.clientX,e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+  const index=x=>Math.round((Math.max(left,Math.min(right,x))-left)/(right-left)*(count-1));
+  const band=document.createElementNS(svg.namespaceURI,"rect");
+  band.setAttribute("y",18);
+  band.setAttribute("height",255);
+  band.setAttribute("fill","rgba(0,127,112,.18)");
+  svg.append(band);
+  svg.classList.add("zoomable");
+  let drag=null;
+  svg.addEventListener("pointerdown",e=>{
+    if(drag || !e.isPrimary || e.button!==0)return;
+    const {x,y}=position(e);
+    if(x<left || x>right || y<18 || y>273)return;
+    svg.setPointerCapture(e.pointerId);
+    drag={id:e.pointerId,x,clientX:e.clientX};
+  });
+  svg.addEventListener("pointermove",e=>{
+    if(e.pointerId!==drag?.id)return;
+    const x=Math.max(left,Math.min(right,position(e).x));
+    band.setAttribute("x",Math.min(x,drag.x));
+    band.setAttribute("width",Math.abs(x-drag.x));
+  });
+  svg.addEventListener("lostpointercapture",()=>{
+    drag=null;
+    band.setAttribute("width",0);
+  });
+  svg.addEventListener("pointerup",e=>{
+    if(e.pointerId!==drag?.id || Math.abs(e.clientX-drag.clientX)<5)return;
+    const a=index(drag.x), b=index(position(e).x);
+    if(a!==b)select(Math.min(a,b),Math.max(a,b));
+  });
+}
+
 function drawChart(context="history") {
   const live=context==="preview", local=live?state.preview:state;
   const find=suffix=>document.querySelector(`#${live?'preview-':''}${suffix}`);
@@ -411,6 +553,30 @@ function drawChart(context="history") {
   if(find('chart-title')) find('chart-title').textContent=titles[field];
   $$("[data-chart]").filter(el=>(el.dataset.chartContext || "history")===context).forEach(el=>el.classList.toggle("active",el.dataset.chart===field));
   const series=research ? [{name:"Training / sensitivity CAGR",rows:content.rows.map((r,i)=>({date:`Trial ${r.trial}${r.fold!==undefined?` · fold ${r.fold}`:""}`,cagr:r.metrics?.cagr,index:i}))}] : content.portfolios.map(p=>({name:live?portfolioLabel(p.name):p.name,rows:p.equity}));
+  const timeline=series[0].rows;
+  const offset=local.chartRange?.[0] ?? 0;
+  if(!research && timeline.length>1){
+    const chart=find("chart");
+    let controls=find("chart-range");
+    if(!controls){
+      controls=document.createElement("div");
+      controls.id=chart.id+"-range";
+      controls.className="chart-range";
+      chart.before(controls);
+    }
+    controls.textContent="Drag across the chart to zoom. Dashboard figures cover the full run.";
+    if(local.chartRange){
+      const end=local.chartRange[1];
+      for(const s of series)s.rows=s.rows.slice(offset,end+1);
+      controls.textContent=`Chart only · ${timeline[offset].date} → ${timeline[end].date}`;
+      const reset=document.createElement("button");
+      reset.className="text-button";
+      reset.type="button";
+      reset.textContent="Reset zoom";
+      reset.onclick=()=>{local.chartRange=null;drawChart(context);};
+      controls.append(reset);
+    }
+  }
   const colors=["#007f70","#9b79b8","#d89943","#5277a8"];
   find('chart-legend').innerHTML=series.map((s,i)=>`<button class="legend-item ${local.chartHidden.has(s.name)?"inactive":""}" data-series="${escape(s.name)}" data-chart-context="${context}" aria-pressed="${!local.chartHidden.has(s.name)}"><span class="legend-line" style="background:${colors[i%colors.length]}"></span>${escape(s.name)}</button>`).join("");
   const active=series.filter(s=>!local.chartHidden.has(s.name));
@@ -435,10 +601,18 @@ function drawChart(context="history") {
     segments.forEach(points=>{svg+=points.length===1?`<circle cx="${points[0].split(',')[0]}" cy="${points[0].split(',')[1]}" r="3" fill="${colors[i%colors.length]}"/>`:`<polyline points="${points.join(" ")}" fill="none" stroke="${colors[i%colors.length]}" stroke-width="${i===0?2.5:1.7}" stroke-linejoin="round" stroke-linecap="round"/>`;});
   });
   const base=series[0].rows;
-  (width<600?[0,.5,1]:[0,.25,.5,.75,1]).forEach(f=>{const i=Math.round((base.length-1)*f);if(i>=0)svg+=`<text x="${x(i)}" y="306" text-anchor="${f===0?"start":f===1?"end":"middle"}" fill="#7c8d91" font-size="11">${escape(base[i].date)}</text>`;});
+  const ticks=Math.min(base.length,width<600?3:5);
+  for(let j=0;j<ticks;j++){
+    const i=Math.round((base.length-1)*j/Math.max(1,ticks-1));
+    svg+=`<text x="${x(i)}" y="306" text-anchor="${j===0?"start":j===ticks-1?"end":"middle"}" fill="#7c8d91" font-size="11">${escape(base[i].date)}</text>`;
+  }
   svg+='<line class="hover-line" y1="18" y2="273" stroke="#9cafab" stroke-dasharray="3 4" visibility="hidden"/></svg><div class="chart-tooltip hidden"></div>';
   find('chart').innerHTML=svg;
   const element=find('chart').querySelector('svg'), tooltip=find('chart').querySelector('.chart-tooltip'), line=find('chart').querySelector('.hover-line');
+  if(!research && count>1)enableTimelineZoom(element,count,right,(start,end)=>{
+    local.chartRange=[offset+start,offset+end];
+    drawChart(context);
+  });
   element.addEventListener("pointermove",e=>{
     const rect=element.getBoundingClientRect();const coordinate=(e.clientX-rect.left)/rect.width*width;
     if(coordinate<65 || coordinate>right){tooltip.classList.add("hidden");line.setAttribute("visibility","hidden");return;}
@@ -463,7 +637,24 @@ document.addEventListener("input",e=>{
   const input=e.target;
   if(input.matches("[data-check-study]")){input.checked?state.checked.add(input.dataset.checkStudy):state.checked.delete(input.dataset.checkStudy);historyList();}
   if(input.matches("[data-path]")){
-    let value=input.type==="checkbox"?input.checked:input.type==="number"?Number(input.value)/Number(input.dataset.scale || 1):input.value;
+    let value=input.value;
+    if(input.type==="checkbox")value=input.checked;
+    else if(input.type==="number" || input.hasAttribute("data-number")){
+      value=input.hasAttribute("data-optional") && value===""?null:Number(value)/Number(input.dataset.scale || 1);
+    }
+    if(input.dataset.path==="strategy") {
+      const c=copy(state.configuration);
+      c.strategy=value;
+      if(value==="composite") {
+        const preset=state.configurations.find(item=>item.id==="composite").configuration;
+        c.parameters.composite=copy(preset.parameters.composite);
+        c.signal="VIX";
+        c.warmup_sessions=Math.max(c.warmup_sessions,preset.warmup_sessions);
+      } else {
+        delete c.parameters.composite;
+      }
+      fillConfiguration(c);state.dirty=true;buttons();return;
+    }
     set(state.configuration,input.dataset.path,value);
     if(input.dataset.path==="parameters.exit_days" && Number.isInteger(value) && value>state.configuration.warmup_sessions){state.configuration.warmup_sessions=value;$("#warmup").value=value;state.warmupAutoAdjusted=true;}
     changed();
@@ -476,7 +667,12 @@ $("#add-stage").onclick=()=>{const p=state.configuration.parameters;p.thresholds
 $("#config-json").addEventListener("input",()=>{state.jsonDirty=true;invalidatePreview();buttons();});
 $("#apply-json").onclick=async()=>{try{const result=await api("/api/describe",JSON.parse($("#config-json").value));fillConfiguration(result.configuration);state.dirty=true;buttons();message("");}catch(e){message(`JSON was not applied: ${e.message}`);}};
 $("#discard-json").onclick=()=>{state.jsonDirty=false;syncJSON();buttons();queuePreview();};
-$("#load-config").onclick=()=>{const selected=state.configurations.find(c=>c.id===$("#config-select").value);if(selected){clearTimeout(descriptionTimer);fillConfiguration(selected.configuration);$("#config-name").value=selected.title;message("");}};
+$("#config-select").onchange=buttons;
+$("#load-config").onclick=()=>{const selected=selectedConfiguration();if(selected){clearTimeout(descriptionTimer);fillConfiguration(selected.configuration);$("#config-name").value=selected.title;message("");}};
+$("#delete-config").onclick=()=>{const selected=selectedConfiguration();if(selected?.source==="Saved locally")moveConfiguration(selected.id);};
+$("#config-trash").ontoggle=()=>{if($("#config-trash").open && state.backendCompatible)refreshConfigurationTrash();};
+$("#config-trash-list").onclick=e=>{const restore=e.target.closest("[data-restore-config]");if(restore)moveConfiguration(restore.dataset.restoreConfig,true);};
+$("#show-extreme-vix").onclick=()=>{$("#extreme-vix-buy").focus();};
 $("#save-config").onclick=save;
 $("#preview-live").onchange=()=>{state.preview.enabled=$("#preview-live").checked;invalidatePreview();if(state.preview.enabled)queuePreview(0);else $("#preview-status").textContent="Automatic updates paused. Preview manually or turn them on again.";};
 $("#preview-once").onclick=()=>calculatePreview(true);
@@ -490,7 +686,12 @@ $("#delete-selected").onclick=()=>deleteStudies([...state.checked]);
 $("#clear-refused").onclick=()=>deleteStudies(state.history.filter(r=>!r.parent_id && r.status==="refused" && r.deletable).map(r=>r.id));
 $("#trash-toggle").onclick=async()=>{try{state.showTrash=!state.showTrash;if(state.showTrash)state.trash=await api("/api/trash");historyList();}catch(e){message(e.message);}};
 $("#dismiss-job").onclick=()=>$("#job-panel").classList.add("hidden");
-$("#refresh-data").onclick=async()=>{try{state.data=await api("/api/data");dataCards();message("");}catch(e){message(e.message);}};
+async function refreshData(){try{state.data=await api("/api/data");dataCards();message("");}catch(e){message(e.message);}}
+$("#refresh-data").onclick=refreshData;
+$("#refresh-vix3m").onclick=refreshData;
+$("#use-vix-brake").onclick=()=>{
+  const input=$("#vix-mode");input.value="brake";input.dispatchEvent(new Event("input",{bubbles:true}));
+};
 $("#refresh-history").onclick=async()=>{try{await refreshHistory();message("");}catch(e){message(e.message);}};
 window.addEventListener("hashchange",()=>view(location.hash.slice(1)));
 window.addEventListener("resize",()=>{if(state.result && !$("#view-results").classList.contains("hidden") && $("#chart"))drawChart();if(state.preview.result && !$("#view-workspace").classList.contains("hidden") && $("#preview-chart"))drawChart("preview");});
@@ -498,7 +699,7 @@ window.addEventListener("resize",()=>{if(state.result && !$("#view-results").cla
 async function boot(){
   try{
     const data=await api("/api/bootstrap");state.configurations=data.configurations;state.data=data.data;state.history=data.history;state.specs=data.specifications;
-    state.backendCompatible=data.api_version===3;
+    state.backendCompatible=data.api_version===10;
     if(!state.backendCompatible){buttons();message("This tab is connected to an outdated server. Close this tab and launch start-ui.cmd, then use the address printed in its terminal. The newest server prevents this version mismatch.");return;}
     $("#server-version").textContent=`v${data.version} · ${location.origin}`;
     configurationOptions();fillConfiguration(state.configurations[0].configuration);dataCards();historyList();actionChanged();view(location.hash.slice(1));$("#project-path").textContent=data.project;

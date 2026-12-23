@@ -2,6 +2,7 @@
 from datetime import date, timedelta
 import math
 from .calendar import sessions, timestamps
+from .config import signal_symbols, warmup_symbols
 from .market import CATALOG, load_snapshot
 from .permissions import research_authorization
 
@@ -24,9 +25,8 @@ def prepare(c, root, *, permission_policy="require"):
     prior = [d for d in sessions(before, c["end"]) if d < days[0]][-c["warmup_sessions"]:]
     if len(prior) < c["warmup_sessions"]:
         errors.append("insufficient calendar warm-up range")
-    signals = ["VIX", "VXN"] if c["signal"] == "max(VIX,VXN)" else [c["signal"]]
-    if c["strategy"] == "buy_hold":
-        signals = []
+    signals = signal_symbols(c)
+    warmup_input = warmup_symbols(c)
     symbols = sorted(set(c["assets"]) | set(c["benchmarks"]) | set(signals))
     for symbol in symbols:
         try:
@@ -41,7 +41,8 @@ def prepare(c, root, *, permission_policy="require"):
                     errors.append(issue)
                 else:
                     warnings.append(issue)
-            required = prior + days if symbol in signals else days
+            # The VIX peak uses previous VIX closes. The VIX/VIX3M ratio starts on the first evaluated close.
+            required = prior + days if symbol in warmup_input else days
             wanted = set(required)
             selected = [r for r in rows if required[0] <= r["date"] <= required[-1]]
             dates = [r["date"] for r in selected]
@@ -69,13 +70,13 @@ def prepare(c, root, *, permission_policy="require"):
             if symbol in CATALOG:
                 if meta.get("identity") != CATALOG[symbol]:
                     errors.append(f"{symbol}: missing or changed security identity; investigate lifecycle")
-                if days[0] < CATALOG[symbol]["inception"] or days[-1] > meta["last_date"]:
+                if required[0] < CATALOG[symbol]["inception"] or required[-1] > meta["last_date"]:
                     errors.append(f"{symbol}: interval exceeds supported security lifecycle/observed coverage; terminal proceeds unsupported")
-                if meta.get("price_basis") != "unadjusted" and meta.get("last_split") and days[0] <= meta["last_split"]:
+                if meta.get("price_basis") != "unadjusted" and meta.get("last_split") and required[0] <= meta["last_split"]:
                     errors.append(f"{symbol}: interval at/before last split {meta['last_split']}; vendor split-adjusted price reconstruction is unsupported")
                 if meta.get("price_basis") != "unadjusted" and any(r.get("split", 0) for r in selected):
                     errors.append(f"{symbol}: split-adjusted vendor interval contains a split; raw-price evidence required")
-                if not c["execution"]["fractional"] and any(r.get("split", 0) and (r["split"] < 1 or not float(r["split"]).is_integer()) for r in selected):
+                if not c["execution"]["fractional"] and any(r["date"] >= days[0] and r.get("split", 0) and (r["split"] < 1 or not float(r["split"]).is_integer()) for r in selected):
                     errors.append(f"{symbol}: noninteger/reverse split may require cash-in-lieu evidence, which is unsupported")
             elif any(a["date"] in wanted for a in meta.get("ohlc_anomalies", [])):
                 warnings.append(f"{symbol}: provider OHLC inconsistencies exist; this run consumes only positive close levels")
@@ -90,6 +91,8 @@ def prepare(c, root, *, permission_policy="require"):
                  "Signals assumed available by 23:59:59 America/New_York on observation date; actual historical publication delays unverified.",
                  "Dividend/capital-gain ex-date entitlements remain unspendable receivables; payment dates not provided.",
                  "Constant modeled costs, gross distributions, no taxes; daily bars do not establish historical spreads."]
+    if c["strategy"] == "composite":
+        warnings.append("Composite signals use a fixed-weight daily index that reinvests ex-date distributions. Portfolio accounting still holds distributions as receivables and residual allocation as cash.")
     if permission_policy == "diagnostic":
         warnings.insert(0, "DIAGNOSTIC ONLY: existing local snapshots are processed to test the software. This does not grant data rights or establish an accepted historical research result. No data is downloaded.")
     report = {"passed": not errors, "errors": errors, "warnings": warnings, "duration_years": years,

@@ -13,6 +13,14 @@ class TargetIntent:
 
 
 @dataclass(frozen=True)
+class CashDeploymentIntent:
+    decision_id: str
+    decision_date: str
+    execute_index: int
+    reason: str
+
+
+@dataclass(frozen=True)
 class Order:
     decision_id: str
     symbol: str
@@ -27,6 +35,10 @@ class Fill:
     price: float
     fee: float
     status: str = "filled"
+
+
+def price_impact(execution):
+    return (execution["slippage_bps"] + execution["spread_bps"] / 2) / 10000
 
 
 @dataclass
@@ -66,13 +78,32 @@ class Portfolio:
             if not execution["fractional"]:
                 target = math.floor(target + 1e-10)
             orders.append(Order(intent.decision_id, symbol, target - self.positions.get(symbol, 0)))
+        return self.execute_orders(intent, index, day, prices, orders, execution)
+
+    def deploy_cash(self, intent, index, day, prices, weights, execution):
+        """Spend the settled cash at execution, allocating purchase budgets by ETF weight."""
+        orders = []
+        buy_multiplier = 1 + price_impact(execution)
+        for symbol, weight in sorted(weights.items()):
+            budget = max(0, self.cash * weight - execution["commission_usd"])
+            quantity = budget / (prices[symbol] * buy_multiplier)
+            if not execution["fractional"]:
+                quantity = math.floor(quantity + 1e-10)
+            orders.append(Order(intent.decision_id, symbol, quantity))
+        fills, attempts = self.execute_orders(intent, index, day, prices, orders, execution)
+        if not fills and not attempts:
+            attempts = [{"date": day, "decision_id": intent.decision_id, "symbol": symbol,
+                         "status": "unfilled_cash_deployment_below_minimum"} for symbol in sorted(weights)]
+        return fills, attempts
+
+    def execute_orders(self, intent, index, day, prices, orders, execution):
         fills, attempts = [], []
+        impact = price_impact(execution)
         # Sales first; their proceeds remain unavailable until settlement.
         for order in sorted(orders, key=lambda o: (o.quantity >= 0, o.symbol)):
             quantity = order.quantity
             if abs(quantity) * prices[order.symbol] < execution["minimum_trade_usd"] or abs(quantity) < 1e-10:
                 continue
-            impact = (execution["slippage_bps"] + execution["spread_bps"] / 2) / 10000
             fill_price = prices[order.symbol] * (1 + impact if quantity > 0 else 1 - impact)
             fee = execution["commission_usd"]
             if quantity > 0:

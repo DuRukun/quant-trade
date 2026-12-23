@@ -43,7 +43,7 @@ The UI's **Diagnostic backtest · local snapshots only** workflow and the CLI `d
 
 ## Importing data from another permitted source
 
-The same CSV import works for SPY, QQQ, VIX and VXN. Accompany it with a JSON metadata file:
+The same CSV import works for SPY, QQQ, VIX, VXN and VIX3M. For VIX3M, a two-column `date,close` CSV is sufficient. Keep the dates in `YYYY-MM-DD` order and use positive closing index levels. Accompany the CSV with a JSON metadata file:
 
 ```json
 {

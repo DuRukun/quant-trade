@@ -8,6 +8,7 @@ import csv
 import io
 import json
 import base64
+import math
 from datetime import datetime, timezone
 from pathlib import Path
 from .util import canonical, digest, write_json
@@ -92,7 +93,7 @@ def download_etf(symbol, root):
 
 def import_csv(symbol, root, path, source):
     """Import explicitly authorized, unadjusted ETF or index daily observations."""
-    if symbol not in {*CATALOG, "VIX", "VXN"}:
+    if symbol not in {*CATALOG, "VIX", "VXN", "VIX3M"}:
         raise ValueError("unsupported import symbol")
     required_meta = {"provider", "source_url", "retrieved_utc", "authorization", "price_basis"}
     if not isinstance(source, dict) or set(source) != required_meta or not source["provider"] or not source["source_url"]:
@@ -104,12 +105,19 @@ def import_csv(symbol, root, path, source):
     content = Path(path).read_bytes()
     reader = csv.DictReader(io.StringIO(content.decode("utf-8-sig")))
     fields = ["date", "open", "high", "low", "close", "volume", "dividend", "split", "capital_gain"]
-    if reader.fieldnames != fields:
+    if symbol == "VIX3M" and reader.fieldnames == ["date", "close"]:
+        fields = reader.fieldnames
+    elif reader.fieldnames != fields:
+        if symbol == "VIX3M":
+            raise ValueError(f"VIX3M CSV fields must be date,close or {fields}")
         raise ValueError(f"CSV fields must be {fields}; do not use adjusted prices or omit actions")
     rows = []
     for r in reader:
-        datetime.strptime(r["date"], "%Y-%m-%d")
-        rows.append({"date": r["date"], **{k: float(r[k]) for k in fields[1:]}})
+        day = datetime.strptime(r["date"], "%Y-%m-%d").date()
+        row = {"date": r["date"], **{k: float(r[k]) for k in fields[1:]}}
+        if symbol == "VIX3M" and (day.isoformat() != row["date"] or not math.isfinite(row["close"]) or row["close"] <= 0):
+            raise ValueError("VIX3M requires YYYY-MM-DD dates and finite positive closing levels")
+        rows.append(row)
     if not rows or [r["date"] for r in rows] != sorted(set(r["date"] for r in rows)):
         raise ValueError("import must be nonempty, ordered, and free of duplicate dates")
     raw = canonical({"original_csv_base64": base64.b64encode(content).decode("ascii"), "source_metadata": source})
@@ -118,7 +126,7 @@ def import_csv(symbol, root, path, source):
     meta = {"schema_version": 1, "normalizer_version": 1, "symbol": symbol,
             **source, "raw_sha256": snapshot, "normalized_sha256": digest(normalized), "format": "json",
             "first_date": rows[0]["date"], "last_date": rows[-1]["date"], "rows": len(rows),
-            "last_split": max((r["date"] for r in rows if r["split"]), default=None),
+            "last_split": max((r["date"] for r in rows if r.get("split")), default=None),
             "identity": CATALOG.get(symbol), "limitations": ["User-supplied provenance and rights evidence; not independently authenticated"]}
     for directory, payload in (("raw", raw), ("normalized", normalized)):
         target = root / directory / symbol / f"{snapshot}.json"
@@ -134,6 +142,8 @@ def import_csv(symbol, root, path, source):
 def load_snapshot(root, symbol, snapshot=None):
     path = root / "manifests" / symbol / f"{snapshot}.json" if snapshot else root / "manifests" / f"{symbol}-latest.json"
     if not path.exists():
+        if symbol == "VIX3M":
+            raise ValueError("missing VIX3M snapshot; import authorized VIX3M daily closes")
         raise ValueError(f"missing {symbol} snapshot; run download {symbol}")
     meta = json.loads(path.read_text(encoding="utf-8"))
     if meta.get("symbol") != symbol or snapshot and meta.get("raw_sha256") != snapshot:

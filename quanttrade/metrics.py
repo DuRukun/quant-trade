@@ -37,9 +37,16 @@ def calculate(equity, fills, capital, conventions):
     by_year = {}
     for d in event_dates:
         by_year[d[:4]] = by_year.get(d[:4], 0) + 1
+    cagr = (previous / capital) ** (1 / elapsed) - 1 if previous > 0 else None
+    max_drawdown = min(drawdowns)
+    average_nav = mean(r["nav_usd"] for r in equity)
+    turnover = sum(f["notional_usd"] for f in fills) / average_nav
+    commission = sum(f["commission_usd"] for f in fills)
+    slippage = sum(f["slippage_usd"] for f in fills)
+    spread = sum(f["spread_usd"] for f in fills)
     return {"total_return": previous / capital - 1,
-            "cagr": (previous / capital) ** (1 / elapsed) - 1 if previous > 0 else None,
-            "volatility": sigma * math.sqrt(n), "maximum_drawdown": min(drawdowns),
+            "cagr": cagr, "calmar": cagr / -max_drawdown if cagr is not None and max_drawdown < 0 else None,
+            "volatility": sigma * math.sqrt(n), "maximum_drawdown": max_drawdown,
             "maximum_drawdown_duration_calendar_days": duration,
             "sharpe": mean(excess) / sigma * math.sqrt(n) if sigma > 1e-15 else None,
             "sortino": mean(excess) / downside * math.sqrt(n) if downside > 1e-15 else None,
@@ -49,13 +56,15 @@ def calculate(equity, fills, capital, conventions):
             "average_exposure": mean(r["exposure"] for r in equity),
             "evidence_status": "insufficient_event_counts" if len(event_dates) < 3 or episodes < 2 else "counts_only_not_statistical_assurance",
             "average_cash_allocation": mean(r["cash_allocation"] for r in equity),
-            "turnover_one_way": sum(f["notional_usd"] for f in fills) / mean(r["nav_usd"] for r in equity),
-            "commission_usd": sum(f["commission_usd"] for f in fills),
-            "slippage_usd": sum(f["slippage_usd"] for f in fills), "spread_usd": sum(f["spread_usd"] for f in fills),
+            "turnover_one_way": turnover, "annualized_gross_turnover": turnover / elapsed,
+            "total_friction_to_average_nav": (commission + slippage + spread) / average_nav,
+            "commission_usd": commission, "slippage_usd": slippage, "spread_usd": spread,
             "annual_returns": {y: v["end_nav_usd"] / v["start_nav_usd"] - 1 for y, v in annual.items()},
             "conventions": {**conventions, "return_frequency": "daily incl. initial funding-to-first-close return",
                             "volatility_estimator": "population standard deviation",
                             "sortino_downside": "RMS of min(0, daily excess return), including zero observations",
                             "cagr_day_count": "inclusive first-to-last session / 365.2425",
                             "turnover": "gross traded notional / average NAV; both purchases and sales counted",
+                            "annualized_gross_turnover": "gross turnover divided by elapsed years",
+                            "total_friction_to_average_nav": "total commission, slippage and spread divided by average NAV",
                             "drawdown_duration": "calendar days since latest equal-or-higher peak, unrecovered periods included"}}

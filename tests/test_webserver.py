@@ -76,9 +76,9 @@ class WebServerTests(unittest.TestCase):
             self.assertEqual(self.request(path)[0], 200)
         status, data, _ = self.request("/api/bootstrap")
         self.assertEqual(status, 200)
-        self.assertEqual(len(data["data"]), 4)
-        self.assertEqual(len(data["configurations"]), 2)
-        self.assertEqual(data["api_version"], 3)
+        self.assertIn("VIX3M", {row["symbol"] for row in data["data"]})
+        self.assertEqual({row["id"] for row in data["configurations"]}, {"default", "buy-hold", "composite"})
+        self.assertEqual(data["api_version"], 10)
         self.assertEqual(self.request("/api/health")[1]["project"], str(self.root))
         self.assertEqual(self.request("/api/describe", DEFAULT, {"X-Quanttrade-Token": "bad"})[0], 403)
         self.assertEqual(self.request("/api/describe", DEFAULT, {"Origin": "https://example.com"})[0], 403)
@@ -90,12 +90,36 @@ class WebServerTests(unittest.TestCase):
             self.assertEqual(status, 201)
             self.assertEqual(item["title"], title)
         self.assertEqual(len(list((self.root / "workspace/configs").glob("*.json"))), 2)
-        self.assertEqual(len(self.studio.configurations()), 4)
+        self.assertEqual(len(self.studio.configurations()), 5)
         for raw in (b"[]", b"null", b"{bad"):
             self.assertEqual(self.request("/api/configurations", raw=raw)[0], 400)
         invalid = deepcopy(DEFAULT)
         invalid["initial_exposure"] = 2
         self.assertEqual(self.request("/api/describe", invalid)[0], 400)
+
+    def test_trash_and_restore_only_the_selected_saved_configuration(self):
+        _, selected, _ = self.request("/api/configurations", {"title": "Same title", "configuration": DEFAULT})
+        _, other, _ = self.request("/api/configurations", {"title": "Same title", "configuration": DEFAULT})
+        key = selected["id"]
+        source = self.studio.workspace / "configs" / f"{key}.json"
+        archived = self.studio.workspace / "trash/configurations" / source.name
+        original = source.read_bytes()
+        for invalid in ("default", "composite", "../configs"):
+            self.assertEqual(self.request("/api/configurations/trash", {"id": invalid})[0], 400)
+        status, item, _ = self.request("/api/configurations/trash", {"id": key})
+        self.assertEqual((status, item["id"]), (200, key))
+        ids = {row["id"] for row in self.request("/api/bootstrap")[1]["configurations"]}
+        self.assertEqual(ids, {"default", "buy-hold", "composite", other["id"]})
+        self.assertEqual(self.request("/api/configurations/trash")[1], [{"id": key, "title": "Same title"}])
+        self.assertEqual(archived.read_bytes(), original)
+        source.write_bytes(b"occupied")
+        self.assertEqual(self.request("/api/configurations/restore", {"id": key})[0], 400)
+        self.assertEqual(source.read_bytes(), b"occupied")
+        source.unlink()
+        status, restored, _ = self.request("/api/configurations/restore", {"id": key})
+        self.assertEqual((status, restored), (200, selected))
+        self.assertEqual(self.request("/api/configurations/trash")[1], [])
+        self.assertEqual(source.read_bytes(), original)
 
     def test_real_http_backtest_and_artifacts(self):
         config = install_fixture(self.root / "data")

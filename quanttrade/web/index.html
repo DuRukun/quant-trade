@@ -25,19 +25,30 @@
     <div id="global-message" class="notice hidden" role="alert"></div>
     <section id="view-workspace" class="view">
       <div class="page-heading"><div><p class="eyebrow">BUILD A RULE. SEE THE RESULT.</p><h1>Strategy playground</h1><p>Change the rules on the left. Preview the historical backtest alongside them.</p></div><span id="config-state" class="badge amber">Illustrative settings</span></div>
-      <section class="card config-toolbar" aria-label="Configuration management">
-        <div class="field grow"><label for="config-select">Your configuration</label><select id="config-select"></select></div><button id="load-config" class="button secondary">Load</button><div class="toolbar-divider"></div>
-        <div class="field grow"><label for="config-name">Name for a saved configuration</label><input id="config-name" value="My volatility study" maxlength="80"></div><button id="save-config" class="button secondary">Save configuration</button>
+      <section class="card config-manager" aria-label="Configuration management">
+        <div class="config-toolbar">
+          <div class="config-picker">
+            <div class="field"><label for="config-select">Your configuration</label><select id="config-select"></select></div>
+            <button id="load-config" class="button secondary">Load</button>
+            <button id="delete-config" class="button secondary" aria-label="Delete configuration" disabled>Delete</button>
+          </div>
+          <div class="config-save">
+            <div class="field"><label for="config-name">Name for a saved configuration</label><input id="config-name" value="My volatility study" maxlength="80"></div>
+            <button id="save-config" class="button secondary">Save configuration</button>
+          </div>
+        </div>
+        <details id="config-trash"><summary>Deleted configurations</summary><div id="config-trash-list"></div></details>
       </section>
       <div class="playground-grid">
         <div class="parameter-column">
           <div id="config-error" class="notice error hidden" role="alert"></div>
           <section class="card"><div class="card-heading"><div><span class="step">01</span><h2>Your backtest</h2></div></div>
             <div class="form-grid">
+              <div class="field"><label for="strategy">Strategy type</label><select id="strategy" data-path="strategy"><option value="volatility">Volatility thresholds</option><option value="composite">Composite exposure</option><option value="buy_hold">Buy and hold basket</option></select><button id="show-extreme-vix" class="text-button hidden" type="button">Go to extreme VIX buy</button></div>
               <div class="field"><label for="start">From</label><input type="date" id="start" data-path="start"><small class="field-help">First date to test, included in the period.</small></div>
               <div class="field"><label for="end">To</label><input type="date" id="end" data-path="end"><small class="field-help">Last date to test. The app never silently shortens it.</small></div>
               <div class="field"><label for="capital">Starting money <span>USD</span></label><input type="number" id="capital" min="1" step="1000" data-path="initial_cash_usd"><small class="field-help">The simulated account starts with this cash.</small></div>
-              <div class="field"><label for="signal">Watch this volatility index</label><select id="signal" data-path="signal"><option value="VIX">VIX - S&amp;P 500 volatility</option><option value="VXN">VXN - Nasdaq-100 volatility</option><option value="max(VIX,VXN)">Higher of VIX and VXN</option></select><small class="field-help">Higher levels mean higher expected market volatility. These are index levels, not daily % changes.</small></div>
+              <div class="field" id="volatility-index"><label for="signal">Watch this volatility index</label><select id="signal" data-path="signal"><option value="VIX">VIX - S&amp;P 500 volatility</option><option value="VXN">VXN - Nasdaq-100 volatility</option><option value="max(VIX,VXN)">Higher of VIX and VXN</option></select><small class="field-help">Higher levels mean higher expected market volatility. These are index levels, not daily % changes.</small></div>
             </div>
             <div class="allocation"><div><label for="spy-weight">Split the invested money between</label></div><div class="allocation-labels"><strong id="spy-label">SPY 50%</strong><strong id="qqq-label">QQQ 50%</strong></div><input type="range" id="spy-weight" min="0" max="100" step="1" value="50" aria-label="SPY weight as a percentage of the ETF basket"><div class="allocation-caption"><span>SPY - S&amp;P 500</span><span>QQQ - Nasdaq-100</span></div><p class="field-help">This splits only the invested portion. The buy rules below decide how much of the whole account to invest.</p></div>
           </section>
@@ -50,10 +61,36 @@
               <div class="field"><label for="exit-days">For this many trading days</label><input type="number" id="exit-days" min="1" step="1" data-path="parameters.exit_days"><small class="field-help">Days must be consecutive. A reading at or above the level restarts the count.</small></div>
             </div><p id="sell-summary" class="rule-example"></p></div>
           </section>
+          <section class="card hidden" id="composite-settings"><h2>Composite exposure</h2>
+            <div class="extreme-vix-rule">
+              <label class="check" for="extreme-vix-buy"><input type="checkbox" id="extreme-vix-buy" data-path="parameters.composite.extreme_vix_buy" aria-controls="extreme-vix-settings">Use settled cash after an extreme VIX close</label>
+              <div class="form-grid hidden" id="extreme-vix-settings">
+                <div class="field"><label for="extreme-vix-threshold">VIX close above</label><input type="number" id="extreme-vix-threshold" min="40" max="100" step="5" data-path="parameters.composite.extreme_vix_threshold"></div>
+                <div class="field"><label for="extreme-vix-cooldown">Minimum gap <span>sessions</span></label><select id="extreme-vix-cooldown" data-path="parameters.composite.extreme_vix_cooldown" data-number><option>3</option><option>5</option><option>10</option><option>15</option><option>20</option><option>30</option></select></div>
+                <p class="field-help">One buy per spell above the threshold. Buys use settled cash at the execution session. Regular rebalancing resumes on later signals.</p>
+              </div>
+            </div>
+            <div class="form-grid">
+              <div class="field"><label for="smoothing">Exposure smoothing</label><select id="smoothing" data-path="parameters.composite.smoothing_sessions" data-number><option value="1">1 session · Off</option><option value="3">3 sessions</option><option value="5">5 sessions</option><option value="10">10 sessions</option><option value="20">20 sessions</option></select><small class="field-help">Longer spans soften brief spikes but also slow risk reductions. This does not lock positions.</small></div>
+              <div class="field"><label for="trend-weight">Trend weight <span>%</span></label><input type="number" id="trend-weight" min="0" max="100" step="5" data-path="parameters.composite.trend_weight" data-scale="100"></div>
+              <div class="field"><label for="reversion-weight">Buy-the-dip weight <span>%</span></label><input type="number" id="reversion-weight" min="0" max="100" step="5" data-path="parameters.composite.mean_reversion_weight" data-scale="100"></div>
+              <div class="field"><label for="overheat-weight">Overheat reduction weight <span>%</span></label><input type="number" id="overheat-weight" min="0" max="100" step="5" data-path="parameters.composite.overheat_reduction_weight" data-scale="100" data-optional placeholder="Same as buy-the-dip weight"></div>
+              <div class="field"><label for="rebalance-gap">Rebalance gap <span>percentage points</span></label><input type="number" id="rebalance-gap" min="2.5" max="20" step="2.5" data-path="parameters.composite.deadband" data-scale="100"><small class="field-help">Trade when the target differs from actual exposure by more than this gap.</small></div>
+              <div class="field"><label for="vix-weight">VIX weight <span>%</span></label><input type="number" id="vix-weight" min="0" max="15" step="5" data-path="parameters.composite.vix_weight" data-scale="100"></div>
+              <div class="field"><label for="target-volatility">Target annual volatility <span>%</span></label><input type="number" id="target-volatility" min="0" max="100" step="5" data-path="parameters.composite.target_volatility" data-scale="100"><small class="field-help">Zero disables volatility scaling.</small></div>
+              <div class="field"><label for="minimum-exposure">Minimum target exposure <span>%</span></label><input type="number" id="minimum-exposure" min="0" max="100" step="5" data-path="parameters.composite.minimum_exposure" data-scale="100"><small class="field-help">Sets a floor on the starting allocation and on daily targets after risk scaling. Actual exposure can dip below it between trades.</small></div>
+              <div class="field"><label for="vix-mode">VIX behavior</label><select id="vix-mode" data-path="parameters.composite.vix_mode"><option value="brake">Reduce exposure in high volatility</option><option value="term_structure">Also allow confirmed recovery boosts</option></select><small class="field-help">Recovery boosts require aligned VIX3M closes. A zero VIX weight disables this overlay.</small></div>
+            </div>
+            <div id="vix3m-notice" class="notice hidden" role="status">
+              <strong>VIX3M data needed for recovery boosts</strong>
+              <p>Import authorized daily closes for the selected backtest dates, then refresh local data.</p>
+              <code>python -m quanttrade import-data VIX3M --csv vix3m.csv --metadata source.json</code>
+              <div class="button-row"><button class="text-button" id="refresh-vix3m">Refresh local data</button><button class="text-button" id="use-vix-brake">Switch to VIX brake</button></div>
+            </div>
+          </section>
           <section class="card rules-card"><p class="eyebrow">YOUR RULE IN PLAIN ENGLISH</p><p id="simple-description"></p><p class="field-help">Default timing: observe the completed daily index close, then trade at the next session open. A daily backtest does not reproduce intraday triggers.</p></section>
           <details id="advanced-settings" class="card"><summary>Advanced settings <span id="advanced-settings-badge" class="badge neutral">Defaults</span></summary><p class="field-help">These settings remain part of the calculation. Hiding this section does not reset or remove them.</p>
             <div class="form-grid divided">
-              <div class="field"><label for="strategy">Strategy type</label><select id="strategy" data-path="strategy"><option value="volatility">Volatility thresholds</option><option value="buy_hold">Buy and hold basket</option></select></div>
               <div class="field"><label for="initial">Start already invested <span>%</span></label><input type="number" id="initial" min="0" max="100" data-path="initial_exposure" data-scale="100"><small class="field-help">Precommitted allocation at the first session. Zero starts entirely in cash.</small></div>
               <div class="field"><label for="baseline">Keep invested after selling <span>%</span></label><input type="number" id="baseline" min="0" max="100" data-path="parameters.baseline" data-scale="100"><small class="field-help">The target to move toward on low-volatility exits. Zero allows a full exit.</small></div>
               <div class="field"><label for="reduction">Sell this share of excess exposure <span>%</span></label><input type="number" id="reduction" min="1" max="100" data-path="parameters.reduction" data-scale="100"><small class="field-help">100% moves the target to the baseline. 50% moves halfway toward it.</small></div>
@@ -78,7 +115,7 @@
             <details class="advanced"><summary>Full execution description</summary><p id="description" class="description">Loading configuration...</p></details>
           </details>
           <details class="card" id="research-tools"><summary>Saved runs and research workflows</summary><p class="field-help">Live previews are never saved automatically. Use Save this backtest on the preview, or choose a workflow below for a detailed saved study.</p>
-            <div class="field"><label for="action">Research workflow</label><select id="action"><option value="backtest">Source-reviewed backtest + benchmarks</option><option value="diagnostic">Diagnostic backtest (local snapshots only)</option><option value="validate">Validate data only</option><option value="compare">Compare volatility vs. buy and hold</option><option value="sweep">Parameter sweep</option><option value="evaluate">Preselected holdout evaluation</option><option value="optimize">Training selection + holdout</option><option value="walk-forward">Walk-forward evaluation</option><option value="robustness">Robustness analysis</option></select></div>
+            <div class="field"><label for="action">Research workflow</label><select id="action"><option value="backtest">Source-reviewed backtest + benchmarks</option><option value="diagnostic">Diagnostic backtest (local snapshots only)</option><option value="validate">Validate data only</option><option value="compare">Compare timing strategy and buy and hold</option><option value="sweep">Parameter sweep</option><option value="evaluate">Preselected holdout evaluation</option><option value="optimize">Training selection + holdout</option><option value="walk-forward">Walk-forward evaluation</option><option value="robustness">Robustness analysis</option></select></div>
             <p id="workflow-recommendation" class="quiet"></p><p id="action-help" class="quiet"></p><div id="diagnostic-note" class="notice hidden"><strong>DIAGNOSTIC ONLY</strong><p>Stored snapshots only. Source-use questions remain unresolved; output is not accepted research.</p></div><details id="spec-details" class="hidden"><summary>Experiment specification</summary><label class="sr-only" for="experiment-json">Experiment specification JSON</label><textarea id="experiment-json" spellcheck="false" rows="12"></textarea></details><button id="run-study" class="button primary full">Run and save study</button>
           </details>
           <details class="card readiness"><summary>Local data and source review <span id="readiness-badge" class="badge neutral">Checking</span></summary><div id="readiness-list"></div><p class="footnote">A preview checks the full requested interval and warm-up. It never downloads data or invents permission evidence.</p><button class="text-button" data-view="data">View data library</button></details>

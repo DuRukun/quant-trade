@@ -9,12 +9,15 @@ from itertools import product
 from pathlib import Path
 import json
 import math
-from .config import validate
+from .config import signal_symbols, validate
 from .engine import simulate
 from .report import chart, document, table
 from .util import canonical, digest, write_csv, write_json
 from .validation import prepare
 from .workflow import provenance, run
+
+
+COMPARISON_METRICS = ("cagr", "sharpe", "sortino", "maximum_drawdown", "calmar", "annualized_gross_turnover", "total_friction_to_average_nav", "average_exposure")
 
 
 def override(config, changes):
@@ -79,10 +82,15 @@ def check_protocol(protocol):
         prior_test_end = ve
 
 
-def freeze(c, root):
+def freeze(c, root, configs=()):
     bundle = prepare(c, root)
     frozen = deepcopy(c)
-    frozen["snapshot_ids"] = {s: m["raw_sha256"] for s, m in bundle["metadata"].items()}
+    pins = {s: m["raw_sha256"] for s, m in bundle["metadata"].items()}
+    for config in configs:
+        if set(signal_symbols(config)) - pins.keys():
+            bundle = prepare({**config, "snapshot_ids": config["snapshot_ids"] | pins}, root)
+            pins.update({s: m["raw_sha256"] for s, m in bundle["metadata"].items()})
+    frozen["snapshot_ids"] = pins
     return frozen
 
 
@@ -102,15 +110,17 @@ def publish(output, kind, spec, rows, extras=None):
               "provenance": info, **(extras or {})}
     info["research_result_sha256"] = digest(canonical({"specification": spec, "rows": rows, "extras": extras}))
     write_json(output / "research.json", result)
-    write_csv(output / "results.csv", [{"trial": r.get("trial"), "fold": r.get("fold"), "status": r.get("status", "evaluated"),
-               "sufficient": r.get("sufficient"), **{k: r.get("metrics", {}).get(k) for k in ("cagr", "total_return", "sharpe", "maximum_drawdown", "adjustment_days", "exposure_episodes")}} for r in rows])
+    metrics = COMPARISON_METRICS if kind == "Strategy comparison" else ("cagr", "sharpe", "maximum_drawdown", "adjustment_days", "exposure_episodes")
+    write_csv(output / "results.csv", [{"trial": r.get("trial"), "name": r.get("name"), "fold": r.get("fold"), "status": r.get("status", "evaluated"),
+               "sufficient": r.get("sufficient"), **{k: r.get("metrics", {}).get(k) for k in ("total_return", *metrics)}} for r in rows])
     for name, content in source.items():
         p = output / "source" / "quanttrade" / name
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
-    scalar = [{"trial": r.get("trial"), "fold": r.get("fold"), "status": r.get("status", "evaluated"), "sufficient": r.get("sufficient"),
-               "changes": r.get("changes", {}), **{k: r.get("metrics", {}).get(k) for k in ("cagr", "sharpe", "maximum_drawdown", "adjustment_days", "exposure_episodes")}} for r in rows]
-    body = f'<p>{result["experiment_count"]} logged training/sensitivity experiments. {result["multiple_testing"]}</p>'
+    scalar = [{"trial": r.get("trial"), "name": r.get("name"), "fold": r.get("fold"), "status": r.get("status", "evaluated"), "sufficient": r.get("sufficient"),
+               "changes": r.get("changes", {}), **{k: r.get("metrics", {}).get(k) for k in metrics}} for r in rows]
+    body = '<p class="warning"><strong>DIAGNOSTIC ONLY</strong> · Local snapshots used for software testing. Review the source-use findings for each configuration.</p>' if result.get("run_mode") == "diagnostic" else ''
+    body += f'<p>{result["experiment_count"]} logged configurations. {result["multiple_testing"]}</p>'
     body += '<h2>Specification declared before evaluation</h2><pre>' + json.dumps(spec, indent=2).replace("<", "&lt;") + '</pre>'
     body += '<h2>Result table (return metrics are fractions)</h2>' + table(scalar)
     plotted = [{"date": f"trial {r.get('trial')}", "cagr": r.get("metrics", {}).get("cagr")} for r in rows if r.get("metrics", {}).get("cagr") is not None]
@@ -126,7 +136,7 @@ def publish(output, kind, spec, rows, extras=None):
 def sweep(c, root, output, grid, progress=lambda message: None):
     output = ensure_output(output)
     configs = candidates(c, grid)  # validate entire design before any evaluation
-    frozen = freeze(c, root)
+    frozen = freeze(c, root, configs)
     rows = []
     for index, config in enumerate(configs):
         config["snapshot_ids"] = frozen["snapshot_ids"]
@@ -155,7 +165,7 @@ def chronological(c, root, output, protocol, progress=lambda message: None):
     output = ensure_output(output)
     configs = candidates(c, protocol["grid"])
     # Pin inputs once. No portfolio metrics or test-period values are used here.
-    frozen = freeze(c, root)
+    frozen = freeze(c, root, configs)
     for fold in protocol["folds"]:
         if fold["train_start"] < c["start"] or fold["test_end"] > c["end"]:
             raise ValueError("fold interval lies outside explicit base interval")
@@ -187,7 +197,7 @@ def chronological(c, root, output, protocol, progress=lambda message: None):
         folds.append(fold_result)
     return publish(output, "Chronological / walk-forward evaluation", {"configuration": frozen, "protocol": protocol}, all_rows,
                    {"folds": folds, "account_continuity": "fresh account at each test start, same original starting cash; no pooled performance",
-                    "state_transition": "strategy stages and pending orders reset; warm-up only previous signal and low-day counter from preceding observations",
+                    "state_transition": "fresh strategy and pending orders; preceding observations seed indicators only, without trading or consuming entry state",
                     "parameter_freezing": "training-only objective maximization; lower trial ID breaks ties; selected parameters frozen for entire next test window",
                     "test_evaluation_count": sum(f["selected_trial"] is not None for f in folds),
                     "overlap_policy": "test intervals strictly nonoverlapping; training intervals may overlap earlier tests"})
@@ -208,12 +218,13 @@ def robustness(c, root, output, specification, progress=lambda message: None):
     for s in specification:
         if not s["changes"] or any(not k.startswith("parameters.") if s["category"] == "parameters" else k not in allowed[s["category"]] for k in s["changes"]):
             raise ValueError(f"changes do not match category {s['category']}")
-    frozen = freeze(c, root)
-    configurations = [override(frozen, s["changes"]) for s in specification]
+    configurations = [override(c, s["changes"]) for s in specification]
     if any(x["start"] < c["start"] or x["end"] > c["end"] for x in configurations):
         raise ValueError("robustness subperiod lies outside explicit base interval")
+    frozen = freeze(c, root, configurations)
     rows = []
     for index, (scenario, config) in enumerate(zip(specification, configurations)):
+        config["snapshot_ids"] = frozen["snapshot_ids"]
         result = run(config, root, output / f"scenario-{index:02}")
         rows.append({"trial": index, "name": scenario["name"], "category": scenario["category"], "changes": scenario["changes"],
                      "configuration": result["configuration"], "metrics": result["portfolios"][0]["metrics"],
@@ -223,7 +234,7 @@ def robustness(c, root, output, specification, progress=lambda message: None):
     return publish(output, "Robustness analysis", {"configuration": frozen, "scenarios": specification}, rows)
 
 
-def compare(configs, root, output):
+def compare(configs, root, output, *, run_mode="research"):
     output = ensure_output(output)
     intervals = {(c["start"], c["end"], c["initial_cash_usd"]) for c in configs}
     conventions = {canonical({"execution": c["execution"], "metrics": c["metrics"], "benchmarks": c["benchmarks"]}) for c in configs}
@@ -237,11 +248,21 @@ def compare(configs, root, output):
             if symbol in config["snapshot_ids"] and config["snapshot_ids"][symbol] != pin:
                 raise ValueError("comparison configurations use conflicting data snapshots")
         config["snapshot_ids"].update(pins)
-        result = run(config, root, output / f"configuration-{index:02}")
+        result = run(config, root, output / f"configuration-{index:02}", run_mode=run_mode)
         pins.update(result["configuration"]["snapshot_ids"])
-        rows.append({"trial": index, "configuration": result["configuration"], "metrics": result["portfolios"][0]["metrics"], "status": "comparison_no_selection"})
-        curves.append((f"configuration {index}", result["portfolios"][0]["equity"]))
-    result = publish(output, "Strategy comparison", {"intervals": list(intervals)[0], "snapshots": pins}, rows)
+        name = f"{index} {config['strategy']}"
+        if config["strategy"] == "composite":
+            p = config["parameters"]["composite"]
+            name += f" (trend {p['trend_weight']:.0%}, reversion {p['mean_reversion_weight']:.0%}, VIX {p['vix_weight']:.0%}, vol target {p['target_volatility']:.0%})"
+            if p.get("overheat_reduction_weight") is not None:
+                name += f" · overheat reduction {p['overheat_reduction_weight']:.0%}"
+        rows.append({"trial": index, "name": name, "configuration": result["configuration"],
+                     "metrics": result["portfolios"][0]["metrics"], "status": "comparison_no_selection",
+                     "validation": result["validation"]})
+        curves.append((name, result["portfolios"][0]["equity"]))
+    result = publish(output, "Strategy comparison", {"intervals": list(intervals)[0], "snapshots": pins}, rows, {"run_mode": run_mode})
     report = output / "report.html"
-    report.write_text(report.read_text(encoding="utf-8").replace("</html>", chart(curves, "Comparable strategy equity", "nav_usd") + "</html>"), encoding="utf-8")
+    links = '<h2>Configuration reports</h2><ul>' + ''.join(f'<li><a href="configuration-{r["trial"]:02}/report.html">Configuration {r["trial"]}</a></li>' for r in rows) + '</ul>'
+    charts = chart(curves, "Comparable strategy equity", "nav_usd") + chart(curves, "Comparable drawdowns", "drawdown", True)
+    report.write_text(report.read_text(encoding="utf-8").replace("</html>", links + charts + "</html>"), encoding="utf-8")
     return result

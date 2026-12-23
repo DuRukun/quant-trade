@@ -72,6 +72,20 @@ def main():
                         expect(page.locator("#chart-title")).to_have_text("Invested exposure")
                         page.locator("#chart svg").hover(position={"x": 200, "y": 100})
                         expect(page.locator(".chart-tooltip")).to_be_visible()
+                        metrics = page.locator("#result-panel .metric-grid").inner_text()
+                        plot = page.locator("#chart svg")
+                        dates = plot.locator('text[y="306"]')
+                        full = dates.all_text_contents()
+                        box = plot.bounding_box()
+                        plot.hover(position={"x": box["width"] * .25, "y": 100})
+                        page.mouse.down()
+                        page.mouse.move(box["x"] + box["width"] * .8, box["y"] + 100)
+                        page.mouse.up()
+                        expect(page.locator("#chart-range button")).to_be_visible()
+                        assert dates.all_text_contents() != full
+                        assert page.locator("#result-panel .metric-grid").inner_text() == metrics
+                        page.click("#chart-range button")
+                        assert dates.all_text_contents() == full
                         page.screenshot(path=str(artifacts / "results-desktop.png"), full_page=True)
                         page.set_viewport_size({"width": 390, "height": 844})
                         page.screenshot(path=str(artifacts / "results-mobile.png"), full_page=True)

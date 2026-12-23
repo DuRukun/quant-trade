@@ -19,14 +19,14 @@ from quanttrade.__main__ import main
 from quanttrade.permissions import authorize, research_authorization
 
 
-def install_fixture(root, future_multiplier=1):
+def install_fixture(root, future_multiplier=1, coverage_start="2019-11-01"):
     source = {"provider": "Synthetic software-test fixture", "source_url": "urn:quanttrade:software-tests",
               "retrieved_utc": "2020-03-01T00:00:00+00:00", "price_basis": "unadjusted",
               "authorization": {"provider": "Synthetic software-test fixture",
                                 "scope": "automated_download_and_local_research_storage",
                                 "basis": "Synthetic fixtures generated exclusively for automated software tests; not historical evidence.",
                                 "evidence": "tests/test_workflows.py"}}
-    days = sessions("2019-11-01", "2020-02-28")
+    days = sessions(coverage_start, "2020-02-28")
     for symbol in ("SPY", "QQQ", "VIX"):
         text = io.StringIO(newline="")
         writer = csv.writer(text, lineterminator="\n")

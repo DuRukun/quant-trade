@@ -26,11 +26,12 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("download", "update", "status"):
         p = commands.add_parser(name)
-        p.add_argument("symbol", choices=("VIX", "VXN", "SPY", "QQQ", "ALL"))
+        symbols = ("VIX", "VXN", "SPY", "QQQ", "ALL")
+        p.add_argument("symbol", choices=(*symbols, "VIX3M") if name == "status" else symbols)
     p = commands.add_parser("init-config")
     p.add_argument("path", type=Path)
     p = commands.add_parser("import-data")
-    p.add_argument("symbol", choices=("SPY", "QQQ", "VIX", "VXN"))
+    p.add_argument("symbol", choices=("SPY", "QQQ", "VIX", "VXN", "VIX3M"))
     p.add_argument("--csv", type=Path, required=True)
     p.add_argument("--metadata", type=Path, required=True)
     p = commands.add_parser("describe")
@@ -50,6 +51,7 @@ def main(argv=None):
     p = commands.add_parser("compare")
     p.add_argument("--configs", nargs="+", required=True)
     p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--diagnostic", action="store_true", help="compare local snapshots for software diagnostics only")
     p = commands.add_parser("report")
     p.add_argument("--run", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
@@ -107,8 +109,9 @@ def main(argv=None):
             result = run(load(args.config), args.data_dir, args.output, run_mode=mode)
             print(f"Completed {'DIAGNOSTIC ONLY (not accepted research)' if mode == 'diagnostic' else 'daily research'}; report: {args.output / 'report.html'}; result hash: {result['provenance']['result_sha256']}")
         elif args.command == "compare":
-            compare([load(path) for path in args.configs], args.data_dir, args.output)
-            print(f"Comparison: {args.output / 'report.html'}")
+            compare([load(path) for path in args.configs], args.data_dir, args.output,
+                    run_mode="diagnostic" if args.diagnostic else "research")
+            print(f"{'DIAGNOSTIC ONLY comparison' if args.diagnostic else 'Comparison'}: {args.output / 'report.html'}")
         elif args.command in ("sweep", "optimize", "evaluate", "walk-forward", "robustness"):
             config, spec = load(args.config), read(args.spec)
             progress = lambda message: print(message, file=sys.stderr, flush=True)

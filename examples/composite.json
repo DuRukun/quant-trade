@@ -1,0 +1,87 @@
+{
+  "assets": {
+    "QQQ": 0.5,
+    "SPY": 0.5
+  },
+  "benchmarks": [
+    "SPY",
+    "QQQ"
+  ],
+  "end": "2021-09-30",
+  "execution": {
+    "cash_rate_annual": 0.0,
+    "commission_usd": 0.0,
+    "delay_sessions": 1,
+    "distributions": "receivable_only",
+    "fractional": false,
+    "minimum_trade_usd": 1.0,
+    "price": "open",
+    "settlement_sessions": 3,
+    "slippage_bps": 5.0,
+    "spread_bps": 2.0
+  },
+  "illustrative": true,
+  "initial_cash_usd": 100000,
+  "initial_exposure": 0.0,
+  "max_adjustments_per_session": 1,
+  "metrics": {
+    "annualization_sessions": 252,
+    "reference_return_annual": 0.0
+  },
+  "missing_signal": "refuse",
+  "notes": "Predeclared development example for composite exposure. VIX3M is required to enable positive VIX boosts.",
+  "parameters": {
+    "baseline": 0.0,
+    "composite": {
+      "base_exposure": 0.2,
+      "deadband": 0.05,
+      "extreme_vix_buy": false,
+      "extreme_vix_cooldown": 10,
+      "extreme_vix_threshold": 60,
+      "extreme_z": 3.0,
+      "inversion_ratio": 1.05,
+      "mean_reversion_weight": 0.3,
+      "mean_reversion_window": 50,
+      "min_vol_scale": 0.25,
+      "minimum_exposure": 0.0,
+      "overheat_reduction_weight": null,
+      "smoothing_sessions": 5,
+      "target_volatility": 0.15,
+      "trend_floor": 0.5,
+      "trend_weight": 0.55,
+      "vix_brake_full": 40,
+      "vix_brake_start": 20,
+      "vix_cooldown_sessions": 10,
+      "vix_hold_sessions": 3,
+      "vix_mode": "brake",
+      "vix_peak_drop": 0.1,
+      "vix_peak_sessions": 10,
+      "vix_weight": 0.15,
+      "z_cap": 2.0
+    },
+    "cooldown_days": 0,
+    "exit_days": 5,
+    "exit_level": 20,
+    "jump": "highest",
+    "reduction": 1.0,
+    "reset": "exit",
+    "sizing": "target",
+    "targets": [
+      0.25,
+      0.5,
+      0.75
+    ],
+    "thresholds": [
+      30,
+      45,
+      60
+    ],
+    "trigger": "level"
+  },
+  "schema_version": 1,
+  "signal": "VIX",
+  "snapshot_ids": {},
+  "start": "2005-01-03",
+  "strategy": "composite",
+  "warmup_sessions": 200
+}

@@ -20,7 +20,7 @@ def main():
     artifacts.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        config = install_fixture(root / "data")
+        config = install_fixture(root / "data", coverage_start="2019-02-01")
         config["execution"]["slippage_bps"] = 7
         config["parameters"].update(cooldown_days=2, reduction=.5)
         remove_fixture_authorizations(root / "data")
@@ -50,6 +50,7 @@ def main():
                         page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(base + "/") else route.abort())
                         page.goto(base)
                         expect(page.locator("#save-config")).to_be_enabled()
+                        expect(page.locator("#delete-config")).to_be_disabled()
                         expect(page.locator("#advanced-settings")).not_to_have_attribute("open", "")
                         expect(page.locator("#research-tools")).not_to_have_attribute("open", "")
                         page.select_option("#config-select", saved["id"])
@@ -57,8 +58,21 @@ def main():
                         expect(page.locator("#advanced-settings-badge")).to_contain_text("custom")
                         expect(page.locator("#sell-summary")).to_contain_text("50%")
                         expect(page.locator("#stage-example")).to_contain_text("$25,000")
+                        target = page.locator('[data-stage="0"][data-stage-field="targets"]')
+                        slider = page.get_by_role("slider", name="Stage 1 exposure percent slider")
+                        original_target = target.input_value()
+                        slider.press("ArrowRight")
+                        assert float(target.input_value()) == float(original_target) + 1
+                        assert page.evaluate("state.configuration.parameters.targets[0]") == float(target.input_value()) / 100
+                        target.fill(original_target)
+                        expect(slider).to_have_value(original_target)
                         page.click("#preview-once")
                         expect(page.locator("#preview-chart svg")).to_be_visible(timeout=30000)
+                        for label, key in [("Sharpe ratio", "sharpe"), ("Sortino ratio", "sortino"),
+                                           ("Calmar ratio", "calmar"), ("Annualized volatility", "volatility")]:
+                            value = page.evaluate("key => state.preview.result.portfolios[0].metrics[key]", key)
+                            expected = "—" if value is None else (f"{value:.2%}" if key == "volatility" else f"{value:.2f}")
+                            expect(page.locator(".preview-metrics .metric-card").filter(has_text=label).locator("strong")).to_have_text(expected)
                         expect(page.locator("#preview-freshness")).to_contain_text("Matches the current settings")
                         assert server.studio.history() == []
                         assert page.locator('#view-workspace').is_visible()
@@ -99,6 +113,25 @@ def main():
                         expect(page.locator("#preview-chart-title")).to_have_text("Drawdown")
                         page.locator("#preview-chart svg").hover(position={"x":200,"y":80})
                         expect(page.locator("#preview-chart .chart-tooltip")).to_be_visible()
+                        metrics = page.locator(".preview-metrics").inner_text()
+                        chart = page.locator("#preview-chart svg")
+                        dates = chart.locator('text[y="306"]')
+                        full = dates.all_text_contents()
+                        for start, end in ((.85, .25), (.3, .75)):
+                            before = dates.all_text_contents()
+                            box = chart.bounding_box()
+                            y = box["y"] + box["height"] / 2
+                            page.mouse.move(box["x"] + box["width"] * start, y)
+                            page.mouse.down()
+                            page.mouse.move(box["x"] + box["width"] * end, y, steps=5)
+                            page.mouse.up()
+                            after = dates.all_text_contents()
+                            assert before[0] < after[0] < after[-1] < before[-1]
+                        page.click('[data-chart-context="preview"][data-chart="exposure"]')
+                        assert dates.all_text_contents() == after
+                        assert page.locator(".preview-metrics").inner_text() == metrics
+                        page.click("#preview-chart-range button")
+                        assert dates.all_text_contents() == full
                         page.click("#preview-save")
                         expect(page.locator("#preview-save-status")).to_contain_text("Saved with the full ledger", timeout=30000)
                         expect(page.locator("#preview-save")).to_have_text("Saved")
@@ -121,6 +154,59 @@ def main():
                         page.set_viewport_size({"width":390,"height":844})
                         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "mobile playground overflow"
                         page.screenshot(path=str(artifacts / "playground-mobile.png"), full_page=True)
+                        page.select_option("#config-select", "composite")
+                        page.click("#load-config")
+                        expect(page.locator("#volatility-settings")).to_be_hidden()
+                        expect(page.locator("#strategy")).to_have_value("composite")
+                        page.click("#show-extreme-vix")
+                        expect(page.locator("#extreme-vix-buy")).to_be_focused()
+                        expect(page.locator("#vix-weight")).to_have_value("15")
+                        expect(page.locator("#overheat-weight")).to_have_value("")
+                        page.fill("#overheat-weight", "15")
+                        page.fill("#rebalance-gap", "10")
+                        expect(page.locator("#minimum-exposure")).to_have_value("0")
+                        page.fill("#minimum-exposure", "20")
+                        expect(page.locator("#minimum-exposure + .setting-slider")).to_have_value("20")
+                        expect(page.locator("#simple-description")).to_contain_text("20% minimum")
+                        page.fill("#start", "2020-01-02")
+                        page.fill("#end", "2020-02-28")
+                        page.select_option("#vix-mode", "term_structure")
+                        expect(page.locator("#readiness-list")).to_contain_text("VIX3M")
+                        expect(page.locator("#vix3m-notice")).to_be_visible()
+                        page.click("#use-vix-brake")
+                        expect(page.locator("#vix-mode")).to_have_value("brake")
+                        expect(page.locator("#vix3m-notice")).to_be_hidden()
+                        expect(page.locator("#start")).to_have_value("2020-01-02")
+                        expect(page.locator("#end")).to_have_value("2020-02-28")
+                        page.select_option("#vix-mode", "term_structure")
+                        page.fill("#vix-weight", "0")
+                        expect(page.locator("#readiness-list")).not_to_contain_text("VIX")
+                        expect(page.locator("#vix3m-notice")).to_be_hidden()
+                        expect(page.locator("#extreme-vix-buy")).not_to_be_checked()
+                        page.check("#extreme-vix-buy")
+                        expect(page.locator("#extreme-vix-threshold")).to_have_value("60")
+                        expect(page.locator("#extreme-vix-cooldown")).to_have_value("10")
+                        page.select_option("#extreme-vix-cooldown", "5")
+                        expect(page.locator("#readiness-list")).to_contain_text("VIX")
+                        expect(page.locator("#readiness-list")).not_to_contain_text("VIX3M")
+                        page.click("#preview-once")
+                        expect(page.locator("#preview-freshness")).to_contain_text("Matches the current settings")
+                        expect(page.locator("#preview-chart-legend")).to_contain_text("Composite exposure")
+                        assert page.evaluate("state.preview.result.configuration.parameters.composite.minimum_exposure") == .20
+                        assert page.evaluate("state.preview.result.configuration.parameters.composite.overheat_reduction_weight") == .15
+                        assert page.evaluate("state.preview.result.configuration.parameters.composite.deadband") == .10
+                        assert page.evaluate("state.preview.result.configuration.parameters.composite.extreme_vix_cooldown") == 5
+                        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "mobile composite overflow"
+                        page.select_option("#config-select", saved["id"])
+                        expect(page.locator("#delete-config")).to_be_enabled()
+                        page.click("#delete-config")
+                        expect(page.locator("#config-select option", has_text=saved["title"])).to_have_count(0)
+                        expect(page.locator("#strategy")).to_have_value("composite")
+                        expect(page.locator("#minimum-exposure")).to_have_value("20")
+                        page.get_by_text("Deleted configurations", exact=True).click()
+                        page.get_by_role("button", name=f"Restore {saved['title']}").click()
+                        expect(page.locator("#config-select")).to_have_value(saved["id"])
+                        expect(page.locator("#config-trash-list")).to_contain_text("No deleted configurations")
                         assert not errors, errors
                         print("Playground browser QA passed: no autosaves, preserved advanced values, stale-response rejection, debounced edits, saved-run parity, refusal labeling, desktop/mobile and chart interaction.")
                     finally:
