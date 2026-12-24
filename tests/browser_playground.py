@@ -11,6 +11,9 @@ import threading
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from playwright.sync_api import sync_playwright, expect
 from quanttrade.webserver import create_server
+from quanttrade.calendar import sessions
+from quanttrade.equities import import_equity_csv
+from test_equities import _valid_source, _write_equity_csv
 from test_workflows import install_fixture, remove_fixture_authorizations
 
 
@@ -24,6 +27,9 @@ def main():
         config["execution"]["slippage_bps"] = 7
         config["parameters"].update(cooldown_days=2, reduction=.5)
         remove_fixture_authorizations(root / "data")
+        csv_path = root / "JPM.csv"
+        _write_equity_csv(csv_path, sessions("2023-01-03", "2023-07-31"))
+        import_equity_csv("JPM", root / "data", csv_path, _valid_source())
         with create_server(repo, root / "data", root / "outputs", root / "workspace", 0) as server:
             saved = server.studio.save("Synthetic playground fixture", config)
             original = server.studio.preview_cache.calculate
@@ -58,6 +64,18 @@ def main():
                         expect(page.locator("#advanced-settings-badge")).to_contain_text("custom")
                         expect(page.locator("#sell-summary")).to_contain_text("50%")
                         expect(page.locator("#stage-example")).to_contain_text("$25,000")
+                        etf = page.evaluate("state.configuration")
+                        page.click('.nav-button[data-view="stocks"]')
+                        expect(page.locator("#stocks-chart-legend")).to_contain_text("Buy & hold JPM")
+                        page.select_option("#stock-mode", "pullback")
+                        expect(page.locator("#stocks-chart")).to_have_count(0)
+                        page.click("#stock-run")
+                        expect(page.locator("#stocks-chart-legend")).to_contain_text("Mean reversion")
+                        page.click('#view-stocks [data-chart="exposure"]')
+                        expect(page.locator("#stocks-chart-title")).to_have_text("Invested exposure")
+                        page.click('.nav-button[data-view="workspace"]')
+                        assert page.evaluate("state.configuration") == etf
+                        assert server.studio.history() == []
                         target = page.locator('[data-stage="0"][data-stage-field="targets"]')
                         slider = page.get_by_role("slider", name="Stage 1 exposure percent slider")
                         original_target = target.input_value()

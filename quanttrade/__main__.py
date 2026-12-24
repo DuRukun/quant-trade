@@ -7,7 +7,7 @@ from pathlib import Path
 from . import __version__
 from .config import DEFAULT, describe, load
 from .data import download
-from .market import download_etf, load_snapshot, import_csv
+from .market import ALL_CATALOG, EQUITY_CATALOG, download_etf, load_snapshot, import_csv
 from .report import render_run
 from .research import compare, sweep, chronological, robustness
 from .util import write_json
@@ -26,12 +26,12 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("download", "update", "status"):
         p = commands.add_parser(name)
-        symbols = ("VIX", "VXN", "SPY", "QQQ", "ALL")
+        symbols = ("VIX", "VXN", "SPY", "QQQ", *EQUITY_CATALOG, "ALL", "EQUITIES")
         p.add_argument("symbol", choices=(*symbols, "VIX3M") if name == "status" else symbols)
     p = commands.add_parser("init-config")
     p.add_argument("path", type=Path)
     p = commands.add_parser("import-data")
-    p.add_argument("symbol", choices=("SPY", "QQQ", "VIX", "VXN", "VIX3M"))
+    p.add_argument("symbol", choices=(*ALL_CATALOG, "VIX", "VXN", "VIX3M"))
     p.add_argument("--csv", type=Path, required=True)
     p.add_argument("--metadata", type=Path, required=True)
     p = commands.add_parser("describe")
@@ -69,7 +69,12 @@ def main(argv=None):
             serve(project, data, args.outputs_dir, args.workspace_dir, args.port, open_browser=args.open_browser)
             return 0
         if args.command in ("download", "update", "status"):
-            symbols = ["VIX", "VXN", "SPY", "QQQ"] if args.symbol == "ALL" else [args.symbol]
+            if args.symbol == "ALL":
+                symbols = ["VIX", "VXN", "SPY", "QQQ"]
+            elif args.symbol == "EQUITIES":
+                symbols = list(EQUITY_CATALOG)
+            else:
+                symbols = [args.symbol]
             for symbol in symbols:
                 cached = None
                 try:

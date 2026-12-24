@@ -30,12 +30,13 @@ function message(text, kind="error") {
 }
 
 function view(name) {
-  if (!["workspace","data","results"].includes(name)) name="workspace";
+  if (!["workspace","stocks","data","results"].includes(name)) name="workspace";
   if(state.job && state.job.status!=="running") $("#job-panel").classList.add("hidden");
   $$(".view").forEach(el=>el.classList.toggle("hidden",el.id!==`view-${name}`));
   $$(".nav-button").forEach(el=>{el.classList.toggle("active",el.dataset.view===name); if(el.dataset.view===name) el.setAttribute("aria-current","page"); else el.removeAttribute("aria-current");});
-  $("#breadcrumb").textContent={workspace:"Workspace / Strategy",data:"Workspace / Data library",results:"Workspace / Results"}[name];
+  $("#breadcrumb").textContent={workspace:"Workspace / Strategy",stocks:"Workspace / Stock strategies",data:"Workspace / Data library",results:"Workspace / Results"}[name];
   if (location.hash!==`#${name}`) history.replaceState(null,"",`#${name}`);
+  if(name==="stocks" && state.backendCompatible)openStocks();
   if(name==="workspace" && state.preview.enabled)queuePreview();
   if(name==="workspace" && state.preview.result && $("#preview-chart"))drawChart("preview");
 }
@@ -542,10 +543,14 @@ function enableTimelineZoom(svg, count, right, select) {
   });
 }
 
+function chartState(context) {
+  return context==="stocks" ? state.stocks : context==="preview" ? state.preview : state;
+}
+
 function drawChart(context="history") {
-  const live=context==="preview", local=live?state.preview:state;
-  const find=suffix=>document.querySelector(`#${live?'preview-':''}${suffix}`);
-  const content=live?state.preview.result:state.result?.content;
+  const live=context==="preview", local=chartState(context);
+  const find=suffix=>document.querySelector(`#${context==='history'?'':context+'-'}${suffix}`);
+  const content=context==="history"?state.result?.content:local.result;
   if(!content || !find('chart'))return;
   const research=!content.portfolios;
   const field=research ? "cagr" : local.chartField;
@@ -628,8 +633,8 @@ document.addEventListener("click",async e=>{
   const restore=e.target.closest("[data-restore-study]");if(restore)restoreStudy(restore.dataset.restoreStudy);
   const nav=e.target.closest("[data-view]");if(nav)view(nav.dataset.view);
   const result=e.target.closest("[data-result]");if(result)openResult(result.dataset.result);
-  const chart=e.target.closest("[data-chart]");if(chart){const context=chart.dataset.chartContext || "history";const local=context==="preview"?state.preview:state;local.chartField=chart.dataset.chart;drawChart(context);}
-  const legend=e.target.closest("[data-series]");if(legend){const context=legend.dataset.chartContext || "history",local=context==="preview"?state.preview:state,name=legend.dataset.series;local.chartHidden.has(name)?local.chartHidden.delete(name):local.chartHidden.add(name);drawChart(context);}
+  const chart=e.target.closest("[data-chart]");if(chart){const context=chart.dataset.chartContext || "history";const local=chartState(context);local.chartField=chart.dataset.chart;drawChart(context);}
+  const legend=e.target.closest("[data-series]");if(legend){const context=legend.dataset.chartContext || "history",local=chartState(context),name=legend.dataset.series;local.chartHidden.has(name)?local.chartHidden.delete(name):local.chartHidden.add(name);drawChart(context);}
   const remove=e.target.closest("[data-remove-stage]");if(remove){const i=Number(remove.dataset.removeStage);state.configuration.parameters.thresholds.splice(i,1);state.configuration.parameters.targets.splice(i,1);stages();changed();}
 });
 
@@ -699,7 +704,7 @@ window.addEventListener("resize",()=>{if(state.result && !$("#view-results").cla
 async function boot(){
   try{
     const data=await api("/api/bootstrap");state.configurations=data.configurations;state.data=data.data;state.history=data.history;state.specs=data.specifications;
-    state.backendCompatible=data.api_version===10;
+    state.backendCompatible=data.api_version===11;
     if(!state.backendCompatible){buttons();message("This tab is connected to an outdated server. Close this tab and launch start-ui.cmd, then use the address printed in its terminal. The newest server prevents this version mismatch.");return;}
     $("#server-version").textContent=`v${data.version} · ${location.origin}`;
     configurationOptions();fillConfiguration(state.configurations[0].configuration);dataCards();historyList();actionChanged();view(location.hash.slice(1));$("#project-path").textContent=data.project;

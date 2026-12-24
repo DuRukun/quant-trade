@@ -3,7 +3,7 @@ from datetime import date, timedelta
 import math
 from .calendar import sessions, timestamps
 from .config import signal_symbols, warmup_symbols
-from .market import CATALOG, load_snapshot
+from .market import ALL_CATALOG, EQUITY_CATALOG, load_snapshot
 from .permissions import research_authorization
 
 
@@ -13,7 +13,7 @@ class Refusal(ValueError):
         super().__init__("; ".join(report["errors"]))
 
 
-def prepare(c, root, *, permission_policy="require"):
+def prepare(c, root, *, permission_policy="require", warmup_assets=False):
     if permission_policy not in ("require", "diagnostic"):
         raise ValueError("permission_policy must be require or diagnostic")
     errors, warnings, metadata, data, authorizations = [], [], {}, {}, {}
@@ -26,7 +26,9 @@ def prepare(c, root, *, permission_policy="require"):
     if len(prior) < c["warmup_sessions"]:
         errors.append("insufficient calendar warm-up range")
     signals = signal_symbols(c)
-    warmup_input = warmup_symbols(c)
+    warmup_input = set(warmup_symbols(c))
+    if warmup_assets:
+        warmup_input.update(c["assets"])
     symbols = sorted(set(c["assets"]) | set(c["benchmarks"]) | set(signals))
     for symbol in symbols:
         try:
@@ -67,10 +69,10 @@ def prepare(c, root, *, permission_policy="require"):
                         errors.append(f"{symbol} {r['date']}: inconsistent OHLC")
                     if any(not math.isfinite(r.get(k, float('nan'))) or r.get(k, -1) < 0 for k in ("volume", "dividend", "split", "capital_gain")):
                         errors.append(f"{symbol} {r['date']}: invalid corporate action or volume")
-            if symbol in CATALOG:
-                if meta.get("identity") != CATALOG[symbol]:
+            if symbol in ALL_CATALOG:
+                if meta.get("identity") != ALL_CATALOG[symbol]:
                     errors.append(f"{symbol}: missing or changed security identity; investigate lifecycle")
-                if required[0] < CATALOG[symbol]["inception"] or required[-1] > meta["last_date"]:
+                if required[0] < ALL_CATALOG[symbol]["inception"] or required[-1] > meta["last_date"]:
                     errors.append(f"{symbol}: interval exceeds supported security lifecycle/observed coverage; terminal proceeds unsupported")
                 if meta.get("price_basis") != "unadjusted" and meta.get("last_split") and required[0] <= meta["last_split"]:
                     errors.append(f"{symbol}: interval at/before last split {meta['last_split']}; vendor split-adjusted price reconstruction is unsupported")
@@ -86,6 +88,8 @@ def prepare(c, root, *, permission_policy="require"):
     years = (date.fromisoformat(c["end"]) - date.fromisoformat(c["start"])).days / 365.2425
     if years < 20:
         warnings.append(f"Explicit interval is {years:.2f} years, below the 20-year research target")
+    if any(s in EQUITY_CATALOG for s in symbols):
+        warnings.append("Selected surviving US large-cap equities (current top QQQ/VOO components) introduce strong survivorship and look-ahead selection bias; no general delisted universe support.")
     warnings += ["Today's selected surviving ETFs introduce selection bias; no general delisted universe support.",
                  "Single-source retrospective data: passed defined checks does not mean proven perfectly accurate.",
                  "Signals assumed available by 23:59:59 America/New_York on observation date; actual historical publication delays unverified.",

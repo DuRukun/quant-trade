@@ -7,6 +7,8 @@
   <meta name="color-scheme" content="light">
   <title>Quant Trade · Research studio</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/stocks.css">
+  <script defer src="/stocks.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
@@ -15,14 +17,16 @@
     <div class="sidebar-label">YOUR WORKSPACE</div>
     <nav aria-label="Main navigation">
       <button class="nav-button active" data-view="workspace"><span aria-hidden="true">◫</span>Strategy workspace</button>
+      <button class="nav-button" data-view="stocks"><span aria-hidden="true">↗</span>Stock strategies</button>
       <button class="nav-button" data-view="data"><span aria-hidden="true">▤</span>Data library<span id="data-count" class="nav-count">0</span></button>
       <button class="nav-button" data-view="results"><span aria-hidden="true">⌁</span>Research results<span id="run-count" class="nav-count">0</span></button>
     </nav>
-    <div class="sidebar-note"><span class="local-dot"></span><strong>Local research</strong><p>Your configurations and results stay on this computer.</p><span class="quiet">Daily ETF strategies · USD</span></div>
+    <div class="sidebar-note"><span class="local-dot"></span><strong>Local research</strong><p>Your configurations and results stay on this computer.</p><span class="quiet">Daily strategies · USD</span></div>
   </aside>
   <main>
     <header class="topbar"><span id="breadcrumb">Workspace / Strategy</span><div><span class="badge neutral">Daily signals</span><span class="local-status"><span class="local-dot"></span>Local server</span></div></header>
     <div id="global-message" class="notice hidden" role="alert"></div>
+    <section id="view-stocks" class="view hidden"></section>
     <section id="view-workspace" class="view">
       <div class="page-heading"><div><p class="eyebrow">BUILD A RULE. SEE THE RESULT.</p><h1>Strategy playground</h1><p>Change the rules on the left. Preview the historical backtest alongside them.</p></div><span id="config-state" class="badge amber">Illustrative settings</span></div>
       <section class="card config-manager" aria-label="Configuration management">

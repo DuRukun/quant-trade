@@ -5,6 +5,7 @@ from copy import deepcopy
 from datetime import date
 from pathlib import Path
 from .composite import DEFAULT_COMPOSITE, warmup_required
+from .market import ALL_CATALOG
 from .strategy import Config
 
 DEFAULT = {
@@ -107,14 +108,14 @@ def validate(config):
     start, end = date.fromisoformat(c["start"]), date.fromisoformat(c["end"])
     if start >= end:
         raise ValueError("start must precede end; both are inclusive calendar dates")
-    if not isinstance(c["assets"], dict) or not c["assets"] or set(c["assets"]) - {"SPY", "QQQ"}:
-        raise ValueError("verified identity catalog currently supports SPY and QQQ only")
+    if not isinstance(c["assets"], dict) or not c["assets"] or set(c["assets"]) - set(ALL_CATALOG):
+        raise ValueError("verified identity catalog supports SPY, QQQ, and cataloged US large-cap equities only")
     def number(v, minimum=0, maximum=None):
         return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= minimum and (maximum is None or v <= maximum)
     if not all(number(v, 0, 1) and v > 0 for v in c["assets"].values()) or abs(sum(c["assets"].values()) - 1) > 1e-9:
         raise ValueError("asset weights must be positive and sum to one")
-    if not isinstance(c["benchmarks"], list) or not c["benchmarks"] or len(set(c["benchmarks"])) != len(c["benchmarks"]) or set(c["benchmarks"]) - {"SPY", "QQQ"}:
-        raise ValueError("at least one unique SPY/QQQ buy-and-hold benchmark is required")
+    if not isinstance(c["benchmarks"], list) or not c["benchmarks"] or len(set(c["benchmarks"])) != len(c["benchmarks"]) or set(c["benchmarks"]) - set(ALL_CATALOG):
+        raise ValueError("at least one unique cataloged ETF or equity buy-and-hold benchmark is required")
     if c["signal"] not in ("VIX", "VXN", "max(VIX,VXN)") or c["strategy"] not in ("volatility", "buy_hold", "composite"):
         raise ValueError("unsupported signal or strategy")
     if not number(c["initial_cash_usd"]) or c["initial_cash_usd"] <= 0 or not number(c["initial_exposure"], 0, 1):
@@ -154,7 +155,7 @@ def validate(config):
             raise ValueError(f"composite warmup_sessions must be at least {required}")
     if not number(c["metrics"]["annualization_sessions"], 1) or not number(c["metrics"]["reference_return_annual"], 0):
         raise ValueError("invalid metric conventions")
-    if not isinstance(c["snapshot_ids"], dict) or any(k not in {"VIX", "VXN", "VIX3M", "SPY", "QQQ"} or not isinstance(v, str) or len(v) != 64 or any(ch not in "0123456789abcdef" for ch in v) for k, v in c["snapshot_ids"].items()):
+    if not isinstance(c["snapshot_ids"], dict) or any(k not in {"VIX", "VXN", "VIX3M", *ALL_CATALOG} or not isinstance(v, str) or len(v) != 64 or any(ch not in "0123456789abcdef" for ch in v) for k, v in c["snapshot_ids"].items()):
         raise ValueError("snapshot_ids must map supported symbols to SHA-256 identifiers")
     return c
 

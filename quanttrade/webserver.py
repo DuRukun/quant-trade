@@ -17,17 +17,18 @@ from urllib.request import urlopen
 
 from . import __version__
 from .config import DEFAULT, composite_example, describe, validate
-from .market import load_snapshot
+from .market import EQUITY_CATALOG, load_snapshot
 from .permissions import research_authorization
 from .research import compare, sweep, chronological, robustness
 from .util import canonical, write_json
 from .validation import prepare, Refusal
 from .workflow import run
 from .preview import PreviewCache
+from .stocks import stock_test, stock_window
 
 WEB = Path(__file__).parent / "web"
 ACTIONS = {"validate", "backtest", "diagnostic", "compare", "sweep", "optimize", "evaluate", "walk-forward", "robustness"}
-API_VERSION = 10
+API_VERSION = 11
 
 
 class LocalHTTPServer(ThreadingHTTPServer):
@@ -88,12 +89,14 @@ class Studio:
         self.preview_cache = PreviewCache()
         self.preview_busy = False
 
-    def preview(self, configuration):
+    def preview(self, configuration, *, stock=False):
         with self.lock:
             if self.active or self.preview_busy:
                 raise RuntimeError("another local calculation is in progress; preview can retry shortly")
             self.preview_busy = True
         try:
+            if stock:
+                return stock_test(self.data, configuration)
             return self.preview_cache.calculate(configuration, self.data)
         finally:
             with self.lock:
@@ -142,8 +145,14 @@ class Studio:
 
     def data_status(self):
         result = []
-        for symbol in ("SPY", "QQQ", "VIX", "VXN", "VIX3M"):
+        stored_equities = [
+            sym for sym in EQUITY_CATALOG
+            if (self.data / "manifests" / f"{sym}-latest.json").exists()
+        ]
+        for symbol in ("SPY", "QQQ", "VIX", "VXN", "VIX3M", *stored_equities):
             item = {"symbol": symbol, "status": "missing", "authorization": "unresolved"}
+            if symbol in EQUITY_CATALOG:
+                item.update(company=EQUITY_CATALOG[symbol]["name"], exchange=EQUITY_CATALOG[symbol]["primary_exchange"])
             try:
                 _, meta = load_snapshot(self.data, symbol)
                 item.update(status="stored", first_date=meta["first_date"], last_date=meta["last_date"],
@@ -441,7 +450,7 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/":
                 content = (WEB / "index.html").read_text(encoding="utf-8").replace("__API_TOKEN__", self.studio.token)
                 self.send(200, content.encode(), "text/html; charset=utf-8")
-            elif url.path in ("/app.js", "/style.css"):
+            elif url.path in ("/app.js", "/style.css", "/stocks.js", "/stocks.css"):
                 path = WEB / url.path[1:]
                 mime = "text/javascript; charset=utf-8" if path.suffix == ".js" else "text/css; charset=utf-8"
                 self.send(200, path.read_bytes(), mime)
@@ -451,6 +460,8 @@ class Handler(BaseHTTPRequestHandler):
                                 **self.studio.health(), "active_job": self.studio.active})
             elif url.path == "/api/health":
                 self.send(200, self.studio.health())
+            elif url.path == "/api/stock-window":
+                self.send(200, stock_window(self.studio.data, query["symbol"][0], int(query["window"][0])))
             elif url.path == "/api/trash":
                 self.send(200, self.studio.trash())
             elif url.path == "/api/configurations/trash":
@@ -506,6 +517,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(202, self.studio.start_job(body))
             elif path == "/api/preview":
                 self.send(200, self.studio.preview(body))
+            elif path == "/api/stock-test":
+                self.send(200, self.studio.preview(body, stock=True))
             elif path == "/api/studies/trash":
                 self.send(200, self.studio.trash_studies(body.get("ids")))
             elif path == "/api/studies/restore":

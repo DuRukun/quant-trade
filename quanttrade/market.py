@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from .util import canonical, digest, write_json
 from .permissions import authorize, check
+from .equities import EQUITY_CATALOG, download_equity, import_equity_csv
 
 CATALOG = {
     "SPY": {"inception": "1993-01-22", "name": "SPDR S&P 500 ETF Trust", "exchange_calendar": "XNYS",
@@ -21,11 +22,15 @@ CATALOG = {
             "identity_source": "https://www.invesco.com/qqq-etf/en/about.html"},
 }
 
+ALL_CATALOG = {**CATALOG, **EQUITY_CATALOG}
+
 
 def download_etf(symbol, root):
+    if symbol in EQUITY_CATALOG:
+        return download_equity(symbol, root)
     authorize(root, "Yahoo Finance")
     if symbol not in CATALOG:
-        raise ValueError("ETF lifecycle catalog supports SPY and QQQ only")
+        raise ValueError("instrument catalog supports SPY, QQQ, and cataloged US large-cap equities only")
     from curl_cffi.requests import Session
     import yfinance as yf
 
@@ -92,7 +97,9 @@ def download_etf(symbol, root):
 
 
 def import_csv(symbol, root, path, source):
-    """Import explicitly authorized, unadjusted ETF or index daily observations."""
+    """Import explicitly authorized, unadjusted ETF, equity, or index daily observations."""
+    if symbol in EQUITY_CATALOG:
+        return import_equity_csv(symbol, root, path, source)
     if symbol not in {*CATALOG, "VIX", "VXN", "VIX3M"}:
         raise ValueError("unsupported import symbol")
     required_meta = {"provider", "source_url", "retrieved_utc", "authorization", "price_basis"}

@@ -18,13 +18,17 @@ def basket_gross_return(assets, bars, previous_closes):
                / previous_closes[s] for s, weight in assets.items())
 
 
-def simulate(c, bundle, benchmark=None):
+def simulate(c, bundle, benchmark=None, *, stock_rule=None):
     assets = {benchmark: 1.0} if benchmark else c["assets"]
-    buy_hold = benchmark is not None or c["strategy"] == "buy_hold"
+    buy_hold = benchmark is not None or (stock_rule is None and c["strategy"] == "buy_hold")
     portfolio = Portfolio(float(c["initial_cash_usd"]))
     composite = not buy_hold and c["strategy"] == "composite"
     initial_target = 1.0 if buy_hold else c["initial_exposure"]
-    if composite:
+    if stock_rule is not None:
+        symbol, = assets
+        for day in bundle["warmup"]:
+            stock_rule.observe(bundle["data"][symbol][day])
+    elif composite:
         p = c["parameters"]["composite"]
         strategy = CompositeStrategy(p, c["metrics"]["annualization_sessions"])
         initial_target = max(initial_target, p["minimum_exposure"])
@@ -71,7 +75,11 @@ def simulate(c, bundle, benchmark=None):
             decision_id = f"decision-{index:06}"
             execute_index = index + c["execution"]["delay_sessions"]
             intent = None
-            if composite:
+            if stock_rule is not None:
+                level = stock_rule.observe(bars[symbol])
+                target, reason = stock_rule.decide(invested > 0)
+                details = {"signal": stock_rule.mode, "average": stock_rule.average}
+            elif composite:
                 level = bundle["data"]["VIX"][day]["close"] if indices else None
                 term = bundle["data"]["VIX3M"][day]["close"] if "VIX3M" in indices else None
                 gross = basket_gross_return(assets, bars, previous_closes)
@@ -110,7 +118,8 @@ def simulate(c, bundle, benchmark=None):
                        **{f"shares_{s}": portfolio.positions.get(s, 0.0) for s in sorted(assets)}})
         prior_date = day
     metrics = calculate(equity, fills, c["initial_cash_usd"], c["metrics"])
-    return {"name": f"buy_hold_{benchmark}" if benchmark else c["strategy"], "equity": equity, "fills": fills,
+    name = stock_rule.mode if stock_rule is not None else f"buy_hold_{benchmark}" if benchmark else c["strategy"]
+    return {"name": name, "equity": equity, "fills": fills,
             "attempts": attempts, "decisions": decisions, "distributions": portfolio.distributions,
             "metrics": metrics, "final_positions": portfolio.positions,
             "pending_intents": [vars(intent) for intent in pending],

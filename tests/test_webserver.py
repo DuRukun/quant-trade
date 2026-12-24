@@ -78,7 +78,7 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("VIX3M", {row["symbol"] for row in data["data"]})
         self.assertEqual({row["id"] for row in data["configurations"]}, {"default", "buy-hold", "composite"})
-        self.assertEqual(data["api_version"], 10)
+        self.assertEqual(data["api_version"], 11)
         self.assertEqual(self.request("/api/health")[1]["project"], str(self.root))
         self.assertEqual(self.request("/api/describe", DEFAULT, {"X-Quanttrade-Token": "bad"})[0], 403)
         self.assertEqual(self.request("/api/describe", DEFAULT, {"Origin": "https://example.com"})[0], 403)
